@@ -37,6 +37,7 @@ public:
 signals:
     void rendererInitFailed(const QString& errorMessage);
     void documentModified();
+    void penTelemetryChanged(float pressure, float tiltX, float tiltY, bool isEraser, bool active);
 
 protected:
     void exposeEvent(QExposeEvent* event) override;
@@ -60,8 +61,11 @@ private:
     void ensureInitialized();
     void updatePhysicalSize();
     void renderNow();
-    void beginPointer(const QPointF& pos, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, float pressure);
-    void movePointer(const QPointF& pos, float pressure);
+    void beginPointer(const QPointF& pos,
+                      Qt::MouseButtons buttons,
+                      Qt::KeyboardModifiers mods,
+                      const PointerKinematics& kinematics);
+    void movePointer(const QPointF& pos, const PointerKinematics& kinematics);
     void endPointer();
 
     std::unique_ptr<IRenderer> m_renderer;
@@ -79,8 +83,10 @@ private:
 
     bool m_rendererReady = false;
     bool m_initFailed = false;
-    std::uint64_t m_uploadedTopologyRevision = 0;
-    std::uint64_t m_uploadedGeometryRevision = 0;
+    std::uint64_t m_syncedSceneRevision = 0;
+    std::uint64_t m_pickerSubToolId = 0;
+    std::uint64_t m_pickerTopologyRevision = 0;
+    std::uint64_t m_pickerGeometryRevision = 0;
 };
 
 }  // namespace sculptforge

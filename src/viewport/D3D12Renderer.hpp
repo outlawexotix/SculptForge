@@ -15,6 +15,8 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace sculptforge {
 
@@ -31,17 +33,19 @@ public:
                     std::uint32_t height,
                     std::string& errorOut) override;
     void resize(std::uint32_t width, std::uint32_t height) override;
-    bool uploadMesh(const Mesh& mesh) override;
-    bool updateVertices(const Mesh& mesh) override;
+    bool syncScene(std::span<const RenderSubTool> subTools) override;
     bool render(const Camera& camera) override;
     void shutdown() override;
 
 private:
     static constexpr std::uint32_t kFrameCount = 2;
+    static constexpr std::uint32_t kMaxDrawSlotsPerFrame = 128;
 
     struct MeshVertex {
         float px, py, pz;
         float nx, ny, nz;
+        float cr, cg, cb;
+        float mask;
     };
 
     struct LineVertex {
@@ -50,13 +54,30 @@ private:
     };
 
     struct FrameConstants {
+        std::array<float, 16> model{};
         std::array<float, 16> viewProj{};
         std::array<float, 4> cameraPos{};
         std::array<float, 4> keyLightDir{};
         std::array<float, 4> baseColor{};
-        std::array<float, 36> padding{};
+        std::array<float, 20> padding{};
     };
     static_assert(sizeof(FrameConstants) == 256);
+
+    struct GpuSubTool {
+        Microsoft::WRL::ComPtr<ID3D12Resource> vertexBuffer;
+        MeshVertex* vertexMapped = nullptr;
+        std::size_t vertexCapacity = 0;
+        D3D12_VERTEX_BUFFER_VIEW vbView{};
+
+        Microsoft::WRL::ComPtr<ID3D12Resource> indexBuffer;
+        D3D12_INDEX_BUFFER_VIEW ibView{};
+        std::uint32_t indexCount = 0;
+
+        std::uint64_t topologyRevision = 0;
+        std::uint64_t geometryRevision = 0;
+        Mat4 modelMatrix = Mat4::identity();
+        bool active = false;
+    };
 
     bool createDeviceAndQueue(std::string& errorOut);
     bool createSwapChain(HWND hwnd, std::uint32_t width, std::uint32_t height, std::string& errorOut);
@@ -64,6 +85,9 @@ private:
     bool createPipelines(std::string& errorOut);
     bool createConstantBuffers(std::string& errorOut);
     bool createGridBuffers(std::string& errorOut);
+    bool uploadGpuSubTool(GpuSubTool& dst, const Mesh& mesh);
+    bool updateGpuSubToolVertices(GpuSubTool& dst, const Mesh& mesh);
+    void releaseGpuSubTool(GpuSubTool& dst);
     void waitForGpu();
     void releaseRenderTargets();
 
@@ -102,14 +126,8 @@ private:
     D3D12_VERTEX_BUFFER_VIEW m_gridVbView{};
     std::uint32_t m_gridVertexCount = 0;
 
-    Microsoft::WRL::ComPtr<ID3D12Resource> m_meshVertexBuffer;
-    MeshVertex* m_meshVertexMapped = nullptr;
-    std::size_t m_meshVertexCapacity = 0;
-    D3D12_VERTEX_BUFFER_VIEW m_meshVbView{};
-
-    Microsoft::WRL::ComPtr<ID3D12Resource> m_meshIndexBuffer;
-    D3D12_INDEX_BUFFER_VIEW m_meshIbView{};
-    std::uint32_t m_meshIndexCount = 0;
+    std::unordered_map<std::uint64_t, GpuSubTool> m_gpuSubTools;
+    std::vector<std::uint64_t> m_drawOrder;
 };
 
 }  // namespace sculptforge

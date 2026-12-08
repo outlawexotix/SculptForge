@@ -9,8 +9,12 @@
 namespace sculptforge {
 
 struct Mesh {
+    static constexpr Vec3 kDefaultClayColor{0.72f, 0.69f, 0.65f};
+
     std::vector<Vec3> vertices;
     std::vector<Vec3> normals;
+    std::vector<Vec3> colors;
+    std::vector<float> masks;
     std::vector<std::uint32_t> indices;
     std::vector<std::vector<std::uint32_t>> adjacency;
     Aabb bounds;
@@ -20,6 +24,7 @@ struct Mesh {
     [[nodiscard]] bool empty() const noexcept { return vertices.empty() || indices.size() < 3; }
 };
 
+void ensureAttributes(Mesh& mesh);
 void recomputeBounds(Mesh& mesh);
 void recomputeNormals(Mesh& mesh);
 void recomputeNormalsForVertices(Mesh& mesh, std::span<const std::uint32_t> touchedVertices);

@@ -1,4 +1,5 @@
 cbuffer FrameConstants : register(b0) {
+    row_major float4x4 model;
     row_major float4x4 viewProj;
     float4 cameraPos;
     float4 keyLightDir;
@@ -8,19 +9,26 @@ cbuffer FrameConstants : register(b0) {
 struct MeshVSInput {
     float3 position : POSITION;
     float3 normal : NORMAL;
+    float3 color : COLOR;
+    float mask : TEXCOORD0;
 };
 
 struct MeshVSOutput {
     float4 clipPos : SV_POSITION;
     float3 worldPos : TEXCOORD0;
     float3 worldNormal : TEXCOORD1;
+    float3 vertexColor : COLOR;
+    float mask : TEXCOORD2;
 };
 
 MeshVSOutput VSMesh(MeshVSInput input) {
     MeshVSOutput output;
-    output.clipPos = mul(float4(input.position, 1.0f), viewProj);
-    output.worldPos = input.position;
-    output.worldNormal = input.normal;
+    float4 worldPos = mul(float4(input.position, 1.0f), model);
+    output.worldPos = worldPos.xyz;
+    output.worldNormal = normalize(mul(float4(input.normal, 0.0f), model).xyz);
+    output.vertexColor = input.color;
+    output.mask = input.mask;
+    output.clipPos = mul(worldPos, viewProj);
     return output;
 }
 
@@ -35,7 +43,6 @@ float4 PSMesh(MeshVSOutput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
     float3 fillDir = normalize(float3(-0.65f, 0.35f, -0.55f));
     float3 rimDir = normalize(float3(0.0f, 0.55f, -0.85f));
 
-    // Sculptor's clay three-point lighting for crisp form readability.
     float keyNdotL = saturate(dot(n, keyDir));
     float keyWrap = saturate((dot(n, keyDir) + 0.25f) / 1.25f);
     float fillNdotL = saturate(dot(n, fillDir)) * 0.28f;
@@ -49,12 +56,15 @@ float4 PSMesh(MeshVSOutput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
     float hemi = n.y * 0.5f + 0.5f;
     float3 ambient = lerp(float3(0.11f, 0.12f, 0.14f), float3(0.22f, 0.23f, 0.25f), hemi);
 
-    float3 clay = baseColor.rgb;
-    float3 color = clay * (ambient + keyWrap * 0.78f + fillNdotL * float3(0.75f, 0.84f, 0.96f))
-                 + float3(1.0f, 0.97f, 0.93f) * spec
+    // Per-vertex polypaint modulated by active/inactive tint, then darkened by mask.
+    float3 albedo = input.vertexColor * baseColor.rgb;
+    float m = saturate(input.mask);
+    albedo = lerp(albedo, albedo * 0.28f + float3(0.05f, 0.06f, 0.08f), m);
+
+    float3 color = albedo * (ambient + keyWrap * 0.78f + fillNdotL * float3(0.75f, 0.84f, 0.96f))
+                 + float3(1.0f, 0.97f, 0.93f) * spec * (1.0f - 0.6f * m)
                  + float3(0.68f, 0.78f, 0.92f) * rim;
 
-    // Gentle filmic shoulder to avoid clipping highlights.
     color = color / (color + 0.45f) * 1.38f;
     return float4(saturate(color), 1.0f);
 }

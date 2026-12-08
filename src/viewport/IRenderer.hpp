@@ -1,12 +1,23 @@
 #pragma once
 
 #include "core/Mesh.hpp"
+#include "core/Transform.hpp"
 #include "viewport/Camera.hpp"
 
 #include <cstdint>
+#include <span>
 #include <string>
 
 namespace sculptforge {
+
+struct RenderSubTool {
+    std::uint64_t id = 0;
+    const Mesh* mesh = nullptr;
+    Mat4 modelMatrix = Mat4::identity();
+    std::uint64_t topologyRevision = 0;
+    std::uint64_t geometryRevision = 0;
+    bool active = false;
+};
 
 class IRenderer {
 public:
@@ -17,8 +28,7 @@ public:
                             std::uint32_t height,
                             std::string& errorOut) = 0;
     virtual void resize(std::uint32_t width, std::uint32_t height) = 0;
-    virtual bool uploadMesh(const Mesh& mesh) = 0;
-    virtual bool updateVertices(const Mesh& mesh) = 0;
+    virtual bool syncScene(std::span<const RenderSubTool> subTools) = 0;
     virtual bool render(const Camera& camera) = 0;
     virtual void shutdown() = 0;
 };

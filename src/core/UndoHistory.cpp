@@ -15,21 +15,54 @@ std::uint64_t UndoHistory::currentRevisionId() const noexcept {
     return m_entries[m_cursor - 1].revisionId;
 }
 
-bool UndoHistory::push(std::vector<VertexDelta> deltas) {
-    // Discard non-finite or no-op entries.
-    deltas.erase(
-        std::remove_if(deltas.begin(), deltas.end(), [](const VertexDelta& d) {
-            return !isFinite(d.before) || !isFinite(d.after) || d.before == d.after;
-        }),
-        deltas.end());
+bool UndoHistory::push(std::vector<VertexDelta> deltas, std::uint64_t subToolId) {
+    return pushAction(VertexEditAction{subToolId, std::move(deltas)});
+}
 
-    if (deltas.empty()) {
-        return false;
+bool UndoHistory::pushAction(UndoAction action) {
+    if (auto* vEdit = std::get_if<VertexEditAction>(&action)) {
+        vEdit->deltas.erase(
+            std::remove_if(vEdit->deltas.begin(), vEdit->deltas.end(), [](const VertexDelta& d) {
+                return !isFinite(d.before) || !isFinite(d.after) || d.before == d.after;
+            }),
+            vEdit->deltas.end());
+        if (vEdit->deltas.empty()) {
+            return false;
+        }
+    } else if (auto* mEdit = std::get_if<MaskEditAction>(&action)) {
+        mEdit->deltas.erase(
+            std::remove_if(mEdit->deltas.begin(), mEdit->deltas.end(), [](const MaskDelta& d) {
+                return !std::isfinite(d.before) || !std::isfinite(d.after) || d.before == d.after;
+            }),
+            mEdit->deltas.end());
+        if (mEdit->deltas.empty()) {
+            return false;
+        }
+    } else if (auto* cEdit = std::get_if<ColorEditAction>(&action)) {
+        cEdit->deltas.erase(
+            std::remove_if(cEdit->deltas.begin(), cEdit->deltas.end(), [](const ColorDelta& d) {
+                return !isFinite(d.before) || !isFinite(d.after) || d.before == d.after;
+            }),
+            cEdit->deltas.end());
+        if (cEdit->deltas.empty()) {
+            return false;
+        }
+    } else if (const auto* tEdit = std::get_if<TransformEditAction>(&action)) {
+        if (!tEdit->before.isFinite() || !tEdit->after.isFinite() || tEdit->before == tEdit->after) {
+            return false;
+        }
+    } else if (const auto* sEdit = std::get_if<SubToolSnapshotAction>(&action)) {
+        if (sEdit->beforeSubTools.empty() || sEdit->afterSubTools.empty()) {
+            return false;
+        }
     }
 
-    // Truncate redo branch.
+    pushValidatedAction(std::move(action));
+    return true;
+}
+
+void UndoHistory::pushValidatedAction(UndoAction action) {
     if (m_cursor < m_entries.size()) {
-        // If saved revision lived in the truncated redo branch, it's no longer reachable.
         if (m_savedRevisionId.has_value()) {
             for (std::size_t i = m_cursor; i < m_entries.size(); ++i) {
                 if (m_entries[i].revisionId == *m_savedRevisionId) {
@@ -42,7 +75,7 @@ bool UndoHistory::push(std::vector<VertexDelta> deltas) {
     }
 
     const std::uint64_t revId = m_nextRevisionId++;
-    m_entries.push_back(Entry{revId, std::move(deltas)});
+    m_entries.push_back(Entry{revId, std::move(action)});
     m_cursor = m_entries.size();
 
     if (m_entries.size() > m_maxEntries) {
@@ -62,8 +95,6 @@ bool UndoHistory::push(std::vector<VertexDelta> deltas) {
         m_entries.erase(m_entries.begin(), m_entries.begin() + static_cast<std::ptrdiff_t>(overflow));
         m_cursor = m_entries.size();
     }
-
-    return true;
 }
 
 bool UndoHistory::undo(Document& document) {
@@ -71,7 +102,7 @@ bool UndoHistory::undo(Document& document) {
         return false;
     }
     const Entry& entry = m_entries[m_cursor - 1];
-    if (!document.applyVertexDeltas(entry.deltas, false)) {
+    if (!document.applyUndoAction(entry.action, false)) {
         return false;
     }
     --m_cursor;
@@ -83,7 +114,7 @@ bool UndoHistory::redo(Document& document) {
         return false;
     }
     const Entry& entry = m_entries[m_cursor];
-    if (!document.applyVertexDeltas(entry.deltas, true)) {
+    if (!document.applyUndoAction(entry.action, true)) {
         return false;
     }
     ++m_cursor;

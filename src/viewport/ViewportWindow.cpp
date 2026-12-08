@@ -3,6 +3,7 @@
 #include <QEvent>
 #include <QExposeEvent>
 #include <QMouseEvent>
+#include <QPointingDevice>
 #include <QResizeEvent>
 #include <QTabletEvent>
 #include <QWheelEvent>
@@ -33,11 +34,12 @@ void ViewportWindow::shutdownRenderer() {
 
 void ViewportWindow::setDocument(Document* document) {
     m_document = document;
-    m_uploadedTopologyRevision = 0;
-    m_uploadedGeometryRevision = 0;
-    if (m_document && !m_document->mesh().empty()) {
-        m_picker.build(m_document->mesh());
-        m_camera.frameBounds(m_document->mesh().bounds);
+    m_syncedSceneRevision = 0;
+    m_pickerSubToolId = 0;
+    m_pickerTopologyRevision = 0;
+    m_pickerGeometryRevision = 0;
+    if (m_document && !m_document->subTools().empty()) {
+        m_camera.frameBounds(m_document->sceneBounds());
     } else {
         m_picker.clear();
     }
@@ -45,18 +47,20 @@ void ViewportWindow::setDocument(Document* document) {
 }
 
 void ViewportWindow::syncDocument() {
-    if (!m_document) {
+    if (!m_document || m_document->subTools().empty()) {
         requestUpdate();
         return;
     }
 
-    const std::uint64_t topoRev = m_document->topologyRevision();
-    const std::uint64_t geomRev = m_document->geometryRevision();
-
-    if (topoRev != m_uploadedTopologyRevision) {
-        m_picker.build(m_document->mesh());
-    } else if (geomRev != m_uploadedGeometryRevision) {
-        m_picker.refit(m_document->mesh());
+    const SubTool& active = m_document->activeSubTool();
+    if (active.id != m_pickerSubToolId || active.topologyRevision != m_pickerTopologyRevision) {
+        m_picker.build(active.mesh);
+        m_pickerSubToolId = active.id;
+        m_pickerTopologyRevision = active.topologyRevision;
+        m_pickerGeometryRevision = active.geometryRevision;
+    } else if (active.geometryRevision != m_pickerGeometryRevision) {
+        m_picker.refit(active.mesh);
+        m_pickerGeometryRevision = active.geometryRevision;
     }
 
     if (!m_rendererReady || !m_renderer) {
@@ -64,23 +68,34 @@ void ViewportWindow::syncDocument() {
         return;
     }
 
-    if (topoRev != m_uploadedTopologyRevision) {
-        if (m_renderer->uploadMesh(m_document->mesh())) {
-            m_uploadedTopologyRevision = topoRev;
-            m_uploadedGeometryRevision = geomRev;
+    std::vector<RenderSubTool> renderList;
+    renderList.reserve(m_document->subTools().size());
+    const std::size_t activeIdx = m_document->activeSubToolIndex();
+    for (std::size_t i = 0; i < m_document->subTools().size(); ++i) {
+        const SubTool& st = m_document->subTools()[i];
+        if (!st.visible || st.mesh.empty()) {
+            continue;
         }
-    } else if (geomRev != m_uploadedGeometryRevision) {
-        if (m_renderer->updateVertices(m_document->mesh())) {
-            m_uploadedGeometryRevision = geomRev;
-        }
+        renderList.push_back(RenderSubTool{
+            st.id,
+            &st.mesh,
+            st.transform.toMatrix(),
+            st.topologyRevision,
+            st.geometryRevision,
+            i == activeIdx,
+        });
+    }
+
+    if (m_renderer->syncScene(renderList)) {
+        m_syncedSceneRevision = m_document->sceneRevision();
     }
 
     requestUpdate();
 }
 
 void ViewportWindow::frameMesh() {
-    if (m_document && !m_document->mesh().empty()) {
-        m_camera.frameBounds(m_document->mesh().bounds);
+    if (m_document && !m_document->subTools().empty()) {
+        m_camera.frameBounds(m_document->sceneBounds());
         requestUpdate();
     }
 }
@@ -132,16 +147,8 @@ void ViewportWindow::renderNow() {
         return;
     }
 
-    if (m_document && (m_document->topologyRevision() != m_uploadedTopologyRevision ||
-                       m_document->geometryRevision() != m_uploadedGeometryRevision)) {
-        if (m_document->topologyRevision() != m_uploadedTopologyRevision) {
-            if (m_renderer->uploadMesh(m_document->mesh())) {
-                m_uploadedTopologyRevision = m_document->topologyRevision();
-                m_uploadedGeometryRevision = m_document->geometryRevision();
-            }
-        } else if (m_renderer->updateVertices(m_document->mesh())) {
-            m_uploadedGeometryRevision = m_document->geometryRevision();
-        }
+    if (m_document && m_document->sceneRevision() != m_syncedSceneRevision) {
+        syncDocument();
     }
 
     m_renderer->render(m_camera);
@@ -177,7 +184,7 @@ bool ViewportWindow::event(QEvent* event) {
 void ViewportWindow::beginPointer(const QPointF& pos,
                                   Qt::MouseButtons buttons,
                                   Qt::KeyboardModifiers mods,
-                                  float pressure) {
+                                  const PointerKinematics& kinematics) {
     m_lastPointerPos = pos;
     const bool alt = mods.testFlag(Qt::AltModifier);
     const bool shift = mods.testFlag(Qt::ShiftModifier);
@@ -198,18 +205,33 @@ void ViewportWindow::beginPointer(const QPointF& pos,
     if (buttons.testFlag(Qt::LeftButton) && m_document && !m_document->mesh().empty()) {
         m_strokeInput.reset();
         const double nowSec = static_cast<double>(m_clock.elapsed()) * 0.001;
+        const SubTool& active = m_document->activeSubTool();
         const auto sample = m_strokeInput.sampleAt(m_camera,
-                                                   m_document->mesh(),
+                                                   active.mesh,
+                                                   active.transform,
                                                    m_picker,
                                                    static_cast<float>(pos.x()),
                                                    static_cast<float>(pos.y()),
-                                                   pressure,
+                                                   kinematics,
                                                    nowSec,
-                                                   m_brushSettings.radius,
+                                                   m_brushSettings,
                                                    true);
         if (sample.has_value()) {
             m_mode = InteractionMode::Sculpt;
-            m_strokeSession.begin(*m_document, m_brushSettings);
+            BrushSettings effectiveSettings = m_brushSettings;
+            if (mods.testFlag(Qt::ControlModifier)) {
+                effectiveSettings.kind = BrushKind::Mask;
+                effectiveSettings.invertStroke = mods.testFlag(Qt::ShiftModifier);
+            } else if (mods.testFlag(Qt::ShiftModifier)) {
+                effectiveSettings.kind = BrushKind::Smooth;
+            } else if (kinematics.isEraser) {
+                if (effectiveSettings.eraserMode == EraserMode::Smooth) {
+                    effectiveSettings.kind = BrushKind::Smooth;
+                } else {
+                    effectiveSettings.invertStroke = !effectiveSettings.invertStroke;
+                }
+            }
+            m_strokeSession.begin(*m_document, effectiveSettings);
             if (m_strokeSession.step(*sample)) {
                 syncDocument();
             }
@@ -223,7 +245,7 @@ void ViewportWindow::beginPointer(const QPointF& pos,
     m_mode = InteractionMode::None;
 }
 
-void ViewportWindow::movePointer(const QPointF& pos, float pressure) {
+void ViewportWindow::movePointer(const QPointF& pos, const PointerKinematics& kinematics) {
     const QPointF delta = pos - m_lastPointerPos;
     m_lastPointerPos = pos;
 
@@ -244,14 +266,16 @@ void ViewportWindow::movePointer(const QPointF& pos, float pressure) {
         case InteractionMode::Sculpt:
             if (m_document && m_strokeSession.active()) {
                 const double nowSec = static_cast<double>(m_clock.elapsed()) * 0.001;
+                const SubTool& active = m_document->activeSubTool();
                 const auto sample = m_strokeInput.sampleAt(m_camera,
-                                                           m_document->mesh(),
+                                                           active.mesh,
+                                                           active.transform,
                                                            m_picker,
                                                            static_cast<float>(pos.x()),
                                                            static_cast<float>(pos.y()),
-                                                           pressure,
+                                                           kinematics,
                                                            nowSec,
-                                                           m_brushSettings.radius,
+                                                           m_brushSettings,
                                                            false);
                 if (sample.has_value() && m_strokeSession.step(*sample)) {
                     syncDocument();
@@ -265,10 +289,11 @@ void ViewportWindow::movePointer(const QPointF& pos, float pressure) {
 
 void ViewportWindow::endPointer() {
     if (m_mode == InteractionMode::Sculpt && m_document && m_strokeSession.active()) {
-        auto deltas = m_strokeSession.end();
-        if (m_document->history().push(std::move(deltas))) {
-            m_picker.refit(m_document->mesh());
-            emit documentModified();
+        if (auto action = m_strokeSession.endAction(); action.has_value()) {
+            if (m_document->history().pushAction(std::move(*action))) {
+                m_picker.refit(m_document->activeSubTool().mesh);
+                emit documentModified();
+            }
         }
     }
     m_strokeInput.reset();
@@ -280,7 +305,7 @@ void ViewportWindow::mousePressEvent(QMouseEvent* event) {
         event->accept();
         return;
     }
-    beginPointer(event->position(), event->buttons(), event->modifiers(), 1.0f);
+    beginPointer(event->position(), event->buttons(), event->modifiers(), PointerKinematics{});
     event->accept();
 }
 
@@ -290,7 +315,7 @@ void ViewportWindow::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     if (m_mode != InteractionMode::None) {
-        movePointer(event->position(), 1.0f);
+        movePointer(event->position(), PointerKinematics{});
     }
     event->accept();
 }
@@ -314,22 +339,38 @@ void ViewportWindow::wheelEvent(QWheelEvent* event) {
 }
 
 void ViewportWindow::tabletEvent(QTabletEvent* event) {
-    const float pressure = static_cast<float>(event->pressure());
+    PointerKinematics kin;
+    kin.pressure = static_cast<float>(event->pressure());
+    kin.tiltXDegrees = static_cast<float>(event->xTilt());
+    kin.tiltYDegrees = static_cast<float>(event->yTilt());
+    kin.rotationDegrees = static_cast<float>(event->rotation());
+    kin.isEraser = (event->pointerType() == QPointingDevice::PointerType::Eraser);
+
     switch (event->type()) {
-        case QEvent::TabletPress:
+        case QEvent::TabletPress: {
             m_tabletActive = true;
-            beginPointer(event->position(), Qt::LeftButton, event->modifiers(), pressure);
+            // Respect stylus barrel buttons (Right/Middle) for Orbit/Pan/Zoom; default to Left.
+            Qt::MouseButtons btns = event->buttons();
+            if (btns == Qt::NoButton) {
+                btns = Qt::LeftButton;
+            }
+            emit penTelemetryChanged(kin.pressure, kin.tiltXDegrees, kin.tiltYDegrees, kin.isEraser, true);
+            beginPointer(event->position(), btns, event->modifiers(), kin);
             event->accept();
             break;
+        }
         case QEvent::TabletMove:
+            emit penTelemetryChanged(
+                kin.pressure, kin.tiltXDegrees, kin.tiltYDegrees, kin.isEraser, m_tabletActive);
             if (m_tabletActive && m_mode != InteractionMode::None) {
-                movePointer(event->position(), pressure);
+                movePointer(event->position(), kin);
             }
             event->accept();
             break;
         case QEvent::TabletRelease:
             endPointer();
             m_tabletActive = false;
+            emit penTelemetryChanged(0.0f, kin.tiltXDegrees, kin.tiltYDegrees, kin.isEraser, false);
             event->accept();
             break;
         default:

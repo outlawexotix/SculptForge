@@ -116,9 +116,65 @@ inline void applyStudioTheme(QApplication& app) {
             padding: 8px 12px;
             text-align: left;
         }
-        QWidget#BrushPanel {
+        QWidget#BrushPanel, QWidget#InspectorPanel {
             background-color: #121418;
             border-right: 1px solid #22252c;
+        }
+        QWidget#InspectorPanel {
+            border-right: none;
+            border-left: 1px solid #22252c;
+        }
+        QListWidget {
+            background-color: #14161b;
+            color: #e4e6eb;
+            border: 1px solid #242832;
+            border-radius: 5px;
+            padding: 3px;
+            outline: none;
+        }
+        QListWidget::item {
+            padding: 5px 8px;
+            border-radius: 4px;
+        }
+        QListWidget::item:hover {
+            background-color: #1d212a;
+        }
+        QListWidget::item:selected {
+            background-color: #1d3258;
+            color: #ffffff;
+        }
+        QComboBox {
+            background-color: #14161b;
+            color: #e4e6eb;
+            border: 1px solid #262a34;
+            border-radius: 5px;
+            padding: 4px 8px;
+        }
+        QComboBox:hover {
+            border-color: #3b4150;
+        }
+        QComboBox QAbstractItemView {
+            background-color: #16181e;
+            color: #e4e6eb;
+            border: 1px solid #2a2e37;
+            selection-background-color: #2563eb;
+        }
+        QDoubleSpinBox {
+            background-color: #14161b;
+            color: #e4e6eb;
+            border: 1px solid #262a34;
+            border-radius: 4px;
+            padding: 3px 5px;
+            font-family: "Cascadia Mono", "Consolas", monospace;
+            font-size: 11px;
+        }
+        QDoubleSpinBox:focus {
+            border-color: #3b82f6;
+        }
+        QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
+            width: 14px;
+            background: #1b1f27;
+            border-left: 1px solid #262a34;
         }
         QLabel#SectionLabel {
             color: #8b919e;

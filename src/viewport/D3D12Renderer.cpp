@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <unordered_set>
 #include <vector>
 
 namespace sculptforge {
@@ -100,7 +101,6 @@ bool D3D12Renderer::createDeviceAndQueue(std::string& errorOut) {
         return false;
     }
 
-    // Prefer high-performance hardware adapter; fall back to WARP software adapter.
     Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
     for (UINT i = 0; m_factory->EnumAdapterByGpuPreference(
                          i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) !=
@@ -132,7 +132,6 @@ bool D3D12Renderer::createDeviceAndQueue(std::string& errorOut) {
 
     D3D12_COMMAND_QUEUE_DESC queueDesc{};
     queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
     hr = m_device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&m_commandQueue));
     if (FAILED(hr)) {
         errorOut = formatHr("Failed to create D3D12 command queue", hr);
@@ -170,7 +169,6 @@ bool D3D12Renderer::createDeviceAndQueue(std::string& errorOut) {
         errorOut = "Failed to create Win32 fence event for D3D12 synchronization.";
         return false;
     }
-
     return true;
 }
 
@@ -222,7 +220,6 @@ bool D3D12Renderer::createSwapChain(HWND hwnd,
         errorOut = formatHr("Failed to create DSV descriptor heap", hr);
         return false;
     }
-
     return true;
 }
 
@@ -253,7 +250,6 @@ bool D3D12Renderer::createRenderTargetsAndDepth(std::uint32_t width,
     D3D12_CLEAR_VALUE depthClear{};
     depthClear.Format = DXGI_FORMAT_D32_FLOAT;
     depthClear.DepthStencil.Depth = 1.0f;
-    depthClear.DepthStencil.Stencil = 0;
 
     const auto heapProps = defaultHeapProps();
     HRESULT hr = m_device->CreateCommittedResource(&heapProps,
@@ -272,7 +268,6 @@ bool D3D12Renderer::createRenderTargetsAndDepth(std::uint32_t width,
     dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
     m_device->CreateDepthStencilView(
         m_depthBuffer.Get(), &dsvDesc, m_dsvHeap->GetCPUDescriptorHandleForHeapStart());
-
     return true;
 }
 
@@ -280,7 +275,6 @@ bool D3D12Renderer::createPipelines(std::string& errorOut) {
     D3D12_ROOT_PARAMETER rootParam{};
     rootParam.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     rootParam.Descriptor.ShaderRegister = 0;
-    rootParam.Descriptor.RegisterSpace = 0;
     rootParam.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsDesc{};
@@ -303,10 +297,11 @@ bool D3D12Renderer::createPipelines(std::string& errorOut) {
         return false;
     }
 
-    // Mesh pipeline state (two-sided shading for open meshes, depth test/write enabled).
     const D3D12_INPUT_ELEMENT_DESC meshLayout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32_FLOAT, 0, 36, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     };
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC meshPsoDesc{};
@@ -314,18 +309,14 @@ bool D3D12Renderer::createPipelines(std::string& errorOut) {
     meshPsoDesc.pRootSignature = m_rootSignature.Get();
     meshPsoDesc.VS = {g_meshVs, sizeof(g_meshVs)};
     meshPsoDesc.PS = {g_meshPs, sizeof(g_meshPs)};
-
     meshPsoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     meshPsoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     meshPsoDesc.RasterizerState.FrontCounterClockwise = TRUE;
     meshPsoDesc.RasterizerState.DepthClipEnable = TRUE;
-
     meshPsoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-
     meshPsoDesc.DepthStencilState.DepthEnable = TRUE;
     meshPsoDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     meshPsoDesc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
-
     meshPsoDesc.SampleMask = UINT_MAX;
     meshPsoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     meshPsoDesc.NumRenderTargets = 1;
@@ -339,7 +330,6 @@ bool D3D12Renderer::createPipelines(std::string& errorOut) {
         return false;
     }
 
-    // Grid / axis line pipeline state.
     const D3D12_INPUT_ELEMENT_DESC lineLayout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -357,13 +347,12 @@ bool D3D12Renderer::createPipelines(std::string& errorOut) {
         errorOut = formatHr("Failed to create line pipeline state", hr);
         return false;
     }
-
     return true;
 }
 
 bool D3D12Renderer::createConstantBuffers(std::string& errorOut) {
     const auto heapProps = uploadHeapProps();
-    const auto desc = bufferDesc(sizeof(FrameConstants) * kFrameCount);
+    const auto desc = bufferDesc(sizeof(FrameConstants) * kFrameCount * kMaxDrawSlotsPerFrame);
     HRESULT hr = m_device->CreateCommittedResource(&heapProps,
                                                    D3D12_HEAP_FLAG_NONE,
                                                    &desc,
@@ -388,7 +377,6 @@ bool D3D12Renderer::createGridBuffers(std::string& errorOut) {
     std::vector<LineVertex> verts;
     constexpr int kHalfExtent = 6;
     constexpr float kStep = 0.5f;
-    constexpr float kY = 0.0f;
 
     auto pushLine = [&](float x0, float y0, float z0, float x1, float y1, float z1,
                         float r, float g, float b) {
@@ -401,14 +389,12 @@ bool D3D12Renderer::createGridBuffers(std::string& errorOut) {
         const float coord = static_cast<float>(i) * kStep;
         const bool major = (i % 2 == 0);
         const float c = major ? 0.21f : 0.145f;
-
         if (i == 0) {
-            // X-axis (muted warm red) and Z-axis (muted cobalt)
-            pushLine(-extent, kY, 0.0f, extent, kY, 0.0f, 0.52f, 0.22f, 0.24f);
-            pushLine(0.0f, kY, -extent, 0.0f, kY, extent, 0.22f, 0.36f, 0.56f);
+            pushLine(-extent, 0.0f, 0.0f, extent, 0.0f, 0.0f, 0.52f, 0.22f, 0.24f);
+            pushLine(0.0f, 0.0f, -extent, 0.0f, 0.0f, extent, 0.22f, 0.36f, 0.56f);
         } else {
-            pushLine(-extent, kY, coord, extent, kY, coord, c, c, c + 0.015f);
-            pushLine(coord, kY, -extent, coord, kY, extent, c, c, c + 0.015f);
+            pushLine(-extent, 0.0f, coord, extent, 0.0f, coord, c, c, c + 0.015f);
+            pushLine(coord, 0.0f, -extent, coord, 0.0f, extent, c, c, c + 0.015f);
         }
     }
 
@@ -457,40 +443,43 @@ void D3D12Renderer::resize(std::uint32_t width, std::uint32_t height) {
     waitForGpu();
     releaseRenderTargets();
 
-    HRESULT hr = m_swapChain->ResizeBuffers(
-        kFrameCount, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
-    if (FAILED(hr)) {
+    if (FAILED(m_swapChain->ResizeBuffers(kFrameCount, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 0))) {
         return;
     }
 
     m_width = width;
     m_height = height;
     m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
-
     std::string ignoredError;
     createRenderTargetsAndDepth(m_width, m_height, ignoredError);
 }
 
-bool D3D12Renderer::uploadMesh(const Mesh& mesh) {
-    if (!m_initialized || !m_device) {
-        return false;
+void D3D12Renderer::releaseGpuSubTool(GpuSubTool& dst) {
+    if (dst.vertexBuffer && dst.vertexMapped) {
+        dst.vertexBuffer->Unmap(0, nullptr);
+        dst.vertexMapped = nullptr;
     }
-    waitForGpu();
+    dst.vertexBuffer.Reset();
+    dst.vertexCapacity = 0;
+    dst.indexBuffer.Reset();
+    dst.indexCount = 0;
+}
 
+bool D3D12Renderer::uploadGpuSubTool(GpuSubTool& dst, const Mesh& mesh) {
     if (mesh.empty()) {
-        m_meshIndexCount = 0;
+        dst.indexCount = 0;
         return true;
     }
 
     const std::size_t vCount = mesh.vertices.size();
-    if (vCount > m_meshVertexCapacity || !m_meshVertexBuffer) {
-        if (m_meshVertexBuffer && m_meshVertexMapped) {
-            m_meshVertexBuffer->Unmap(0, nullptr);
-            m_meshVertexMapped = nullptr;
+    if (vCount > dst.vertexCapacity || !dst.vertexBuffer) {
+        if (dst.vertexBuffer && dst.vertexMapped) {
+            dst.vertexBuffer->Unmap(0, nullptr);
+            dst.vertexMapped = nullptr;
         }
-        m_meshVertexBuffer.Reset();
+        dst.vertexBuffer.Reset();
 
-        const std::size_t newCap = std::max(vCount, m_meshVertexCapacity + m_meshVertexCapacity / 4);
+        const std::size_t newCap = std::max(vCount, dst.vertexCapacity + dst.vertexCapacity / 4);
         const auto heapProps = uploadHeapProps();
         const auto vbDesc = bufferDesc(newCap * sizeof(MeshVertex));
         HRESULT hr = m_device->CreateCommittedResource(&heapProps,
@@ -498,34 +487,33 @@ bool D3D12Renderer::uploadMesh(const Mesh& mesh) {
                                                        &vbDesc,
                                                        D3D12_RESOURCE_STATE_GENERIC_READ,
                                                        nullptr,
-                                                       IID_PPV_ARGS(&m_meshVertexBuffer));
+                                                       IID_PPV_ARGS(&dst.vertexBuffer));
         if (FAILED(hr)) {
-            m_meshVertexCapacity = 0;
+            dst.vertexCapacity = 0;
             return false;
         }
-
         D3D12_RANGE readRange{0, 0};
-        hr = m_meshVertexBuffer->Map(0, &readRange, reinterpret_cast<void**>(&m_meshVertexMapped));
+        hr = dst.vertexBuffer->Map(0, &readRange, reinterpret_cast<void**>(&dst.vertexMapped));
         if (FAILED(hr)) {
-            m_meshVertexBuffer.Reset();
-            m_meshVertexCapacity = 0;
+            dst.vertexBuffer.Reset();
+            dst.vertexCapacity = 0;
             return false;
         }
-        m_meshVertexCapacity = newCap;
+        dst.vertexCapacity = newCap;
     }
 
     for (std::size_t i = 0; i < vCount; ++i) {
         const Vec3& p = mesh.vertices[i];
         const Vec3 n = (i < mesh.normals.size()) ? mesh.normals[i] : Vec3{0.0f, 1.0f, 0.0f};
-        m_meshVertexMapped[i] = MeshVertex{p.x, p.y, p.z, n.x, n.y, n.z};
+        const Vec3 c = (i < mesh.colors.size()) ? mesh.colors[i] : Mesh::kDefaultClayColor;
+        const float m = (i < mesh.masks.size()) ? mesh.masks[i] : 0.0f;
+        dst.vertexMapped[i] = MeshVertex{p.x, p.y, p.z, n.x, n.y, n.z, c.x, c.y, c.z, m};
     }
+    dst.vbView.BufferLocation = dst.vertexBuffer->GetGPUVirtualAddress();
+    dst.vbView.SizeInBytes = static_cast<UINT>(vCount * sizeof(MeshVertex));
+    dst.vbView.StrideInBytes = sizeof(MeshVertex);
 
-    m_meshVbView.BufferLocation = m_meshVertexBuffer->GetGPUVirtualAddress();
-    m_meshVbView.SizeInBytes = static_cast<UINT>(vCount * sizeof(MeshVertex));
-    m_meshVbView.StrideInBytes = sizeof(MeshVertex);
-
-    // Index buffer
-    m_meshIndexBuffer.Reset();
+    dst.indexBuffer.Reset();
     const std::uint64_t ibByteSize = mesh.indices.size() * sizeof(std::uint32_t);
     const auto heapProps = uploadHeapProps();
     const auto ibDesc = bufferDesc(ibByteSize);
@@ -534,46 +522,90 @@ bool D3D12Renderer::uploadMesh(const Mesh& mesh) {
                                                    &ibDesc,
                                                    D3D12_RESOURCE_STATE_GENERIC_READ,
                                                    nullptr,
-                                                   IID_PPV_ARGS(&m_meshIndexBuffer));
+                                                   IID_PPV_ARGS(&dst.indexBuffer));
     if (FAILED(hr)) {
-        m_meshIndexCount = 0;
+        dst.indexCount = 0;
         return false;
     }
 
     void* ibMapped = nullptr;
     D3D12_RANGE readRange{0, 0};
-    hr = m_meshIndexBuffer->Map(0, &readRange, &ibMapped);
+    hr = dst.indexBuffer->Map(0, &readRange, &ibMapped);
     if (FAILED(hr)) {
-        m_meshIndexBuffer.Reset();
-        m_meshIndexCount = 0;
+        dst.indexBuffer.Reset();
+        dst.indexCount = 0;
         return false;
     }
     std::memcpy(ibMapped, mesh.indices.data(), static_cast<std::size_t>(ibByteSize));
-    m_meshIndexBuffer->Unmap(0, nullptr);
+    dst.indexBuffer->Unmap(0, nullptr);
 
-    m_meshIbView.BufferLocation = m_meshIndexBuffer->GetGPUVirtualAddress();
-    m_meshIbView.SizeInBytes = static_cast<UINT>(ibByteSize);
-    m_meshIbView.Format = DXGI_FORMAT_R32_UINT;
-    m_meshIndexCount = static_cast<std::uint32_t>(mesh.indices.size());
+    dst.ibView.BufferLocation = dst.indexBuffer->GetGPUVirtualAddress();
+    dst.ibView.SizeInBytes = static_cast<UINT>(ibByteSize);
+    dst.ibView.Format = DXGI_FORMAT_R32_UINT;
+    dst.indexCount = static_cast<std::uint32_t>(mesh.indices.size());
     return true;
 }
 
-bool D3D12Renderer::updateVertices(const Mesh& mesh) {
-    if (!m_initialized) {
-        return false;
+bool D3D12Renderer::updateGpuSubToolVertices(GpuSubTool& dst, const Mesh& mesh) {
+    if (mesh.vertices.size() > dst.vertexCapacity || !dst.vertexMapped) {
+        return uploadGpuSubTool(dst, mesh);
     }
-    if (mesh.vertices.size() > m_meshVertexCapacity || !m_meshVertexMapped) {
-        return uploadMesh(mesh);
-    }
-
-    waitForGpu();
     const std::size_t vCount = mesh.vertices.size();
     for (std::size_t i = 0; i < vCount; ++i) {
         const Vec3& p = mesh.vertices[i];
         const Vec3 n = (i < mesh.normals.size()) ? mesh.normals[i] : Vec3{0.0f, 1.0f, 0.0f};
-        m_meshVertexMapped[i] = MeshVertex{p.x, p.y, p.z, n.x, n.y, n.z};
+        const Vec3 c = (i < mesh.colors.size()) ? mesh.colors[i] : Mesh::kDefaultClayColor;
+        const float m = (i < mesh.masks.size()) ? mesh.masks[i] : 0.0f;
+        dst.vertexMapped[i] = MeshVertex{p.x, p.y, p.z, n.x, n.y, n.z, c.x, c.y, c.z, m};
     }
-    m_meshVbView.SizeInBytes = static_cast<UINT>(vCount * sizeof(MeshVertex));
+    dst.vbView.SizeInBytes = static_cast<UINT>(vCount * sizeof(MeshVertex));
+    return true;
+}
+
+bool D3D12Renderer::syncScene(std::span<const RenderSubTool> subTools) {
+    if (!m_initialized || !m_device) {
+        return false;
+    }
+
+    waitForGpu();
+
+    std::unordered_set<std::uint64_t> liveIds;
+    liveIds.reserve(subTools.size());
+    m_drawOrder.clear();
+    m_drawOrder.reserve(subTools.size());
+
+    for (const RenderSubTool& st : subTools) {
+        if (!st.mesh || st.mesh->empty()) {
+            continue;
+        }
+        liveIds.insert(st.id);
+        m_drawOrder.push_back(st.id);
+
+        GpuSubTool& gpu = m_gpuSubTools[st.id];
+        gpu.modelMatrix = st.modelMatrix;
+        gpu.active = st.active;
+
+        if (gpu.topologyRevision != st.topologyRevision || gpu.indexCount == 0) {
+            if (uploadGpuSubTool(gpu, *st.mesh)) {
+                gpu.topologyRevision = st.topologyRevision;
+                gpu.geometryRevision = st.geometryRevision;
+            }
+        } else if (gpu.geometryRevision != st.geometryRevision) {
+            if (updateGpuSubToolVertices(gpu, *st.mesh)) {
+                gpu.geometryRevision = st.geometryRevision;
+            }
+        }
+    }
+
+    for (auto it = m_gpuSubTools.begin(); it != m_gpuSubTools.end();) {
+        if (liveIds.find(it->first) == liveIds.end()) {
+            releaseGpuSubTool(it->second);
+            it = m_gpuSubTools.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     return true;
 }
 
@@ -582,25 +614,28 @@ bool D3D12Renderer::render(const Camera& camera) {
         return false;
     }
 
-    // Update frame constants.
-    FrameConstants constants{};
-    constants.viewProj = camera.viewProjectionMatrix().m;
+    const Mat4 viewProj = camera.viewProjectionMatrix();
     const Vec3 eye = camera.position();
-    constants.cameraPos = {eye.x, eye.y, eye.z, 1.0f};
     const Vec3 keyDir = normalizedOrZero(Vec3{0.55f, 0.78f, 0.62f});
-    constants.keyLightDir = {keyDir.x, keyDir.y, keyDir.z, 0.0f};
-    // Warm neutral sculptor's clay base color
-    constants.baseColor = {0.72f, 0.69f, 0.65f, 1.0f};
 
-    std::memcpy(m_constantBufferMapped + m_frameIndex * sizeof(FrameConstants),
-                &constants,
-                sizeof(FrameConstants));
+    auto writeSlot = [&](std::uint32_t slot, const Mat4& model, const std::array<float, 4>& color)
+        -> D3D12_GPU_VIRTUAL_ADDRESS {
+        const std::size_t globalSlot =
+            static_cast<std::size_t>(m_frameIndex) * kMaxDrawSlotsPerFrame + slot;
+        FrameConstants constants{};
+        constants.model = model.m;
+        constants.viewProj = viewProj.m;
+        constants.cameraPos = {eye.x, eye.y, eye.z, 1.0f};
+        constants.keyLightDir = {keyDir.x, keyDir.y, keyDir.z, 0.0f};
+        constants.baseColor = color;
+        std::memcpy(m_constantBufferMapped + globalSlot * sizeof(FrameConstants),
+                    &constants,
+                    sizeof(FrameConstants));
+        return m_constantBuffer->GetGPUVirtualAddress() + globalSlot * sizeof(FrameConstants);
+    };
 
     auto& allocator = m_commandAllocators[m_frameIndex];
-    if (FAILED(allocator->Reset())) {
-        return false;
-    }
-    if (FAILED(m_commandList->Reset(allocator.Get(), m_meshPso.Get()))) {
+    if (FAILED(allocator->Reset()) || FAILED(m_commandList->Reset(allocator.Get(), m_meshPso.Get()))) {
         return false;
     }
 
@@ -616,41 +651,50 @@ bool D3D12Renderer::render(const Camera& camera) {
     rtvHandle.ptr += static_cast<SIZE_T>(m_frameIndex) * m_rtvDescriptorSize;
     D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_dsvHeap->GetCPUDescriptorHandleForHeapStart();
 
-    // Deep deliberate monochrome studio charcoal (#14161a)
     constexpr float kClearColor[4] = {0.078f, 0.086f, 0.102f, 1.0f};
     m_commandList->ClearRenderTargetView(rtvHandle, kClearColor, 0, nullptr);
     m_commandList->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
     m_commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, &dsvHandle);
 
-    D3D12_VIEWPORT viewport{};
-    viewport.Width = static_cast<float>(m_width);
-    viewport.Height = static_cast<float>(m_height);
-    viewport.MinDepth = 0.0f;
-    viewport.MaxDepth = 1.0f;
+    D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f};
     D3D12_RECT scissor{0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height)};
     m_commandList->RSSetViewports(1, &viewport);
     m_commandList->RSSetScissorRects(1, &scissor);
 
     m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
-    const D3D12_GPU_VIRTUAL_ADDRESS cbAddr =
-        m_constantBuffer->GetGPUVirtualAddress() + m_frameIndex * sizeof(FrameConstants);
-    m_commandList->SetGraphicsRootConstantBufferView(0, cbAddr);
 
-    // Draw ground grid first.
+    // Slot 0: Grid
     if (m_gridVertexCount > 0) {
+        const auto cbAddr = writeSlot(0, Mat4::identity(), {1.0f, 1.0f, 1.0f, 1.0f});
+        m_commandList->SetGraphicsRootConstantBufferView(0, cbAddr);
         m_commandList->SetPipelineState(m_linePso.Get());
         m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
         m_commandList->IASetVertexBuffers(0, 1, &m_gridVbView);
         m_commandList->DrawInstanced(m_gridVertexCount, 1, 0, 0);
     }
 
-    // Draw sculpted mesh.
-    if (m_meshIndexCount > 0 && m_meshVertexBuffer && m_meshIndexBuffer) {
-        m_commandList->SetPipelineState(m_meshPso.Get());
-        m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        m_commandList->IASetVertexBuffers(0, 1, &m_meshVbView);
-        m_commandList->IASetIndexBuffer(&m_meshIbView);
-        m_commandList->DrawIndexedInstanced(m_meshIndexCount, 1, 0, 0, 0);
+    // Slots 1..N: Visible SubTools
+    m_commandList->SetPipelineState(m_meshPso.Get());
+    m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+    std::uint32_t slot = 1;
+    for (const std::uint64_t id : m_drawOrder) {
+        if (slot >= kMaxDrawSlotsPerFrame) {
+            break;
+        }
+        const auto it = m_gpuSubTools.find(id);
+        if (it == m_gpuSubTools.end() || it->second.indexCount == 0 || !it->second.vertexBuffer) {
+            continue;
+        }
+        const GpuSubTool& gpu = it->second;
+        const std::array<float, 4> tint = gpu.active
+            ? std::array<float, 4>{1.0f, 1.0f, 1.0f, 1.0f}
+            : std::array<float, 4>{0.62f, 0.62f, 0.62f, 1.0f};
+        const auto cbAddr = writeSlot(slot++, gpu.modelMatrix, tint);
+        m_commandList->SetGraphicsRootConstantBufferView(0, cbAddr);
+        m_commandList->IASetVertexBuffers(0, 1, &gpu.vbView);
+        m_commandList->IASetIndexBuffer(&gpu.ibView);
+        m_commandList->DrawIndexedInstanced(gpu.indexCount, 1, 0, 0, 0);
     }
 
     D3D12_RESOURCE_BARRIER toPresent{};
@@ -668,8 +712,7 @@ bool D3D12Renderer::render(const Camera& camera) {
     ID3D12CommandList* lists[] = {m_commandList.Get()};
     m_commandQueue->ExecuteCommandLists(1, lists);
 
-    HRESULT hr = m_swapChain->Present(1, 0);
-    if (FAILED(hr)) {
+    if (FAILED(m_swapChain->Present(1, 0))) {
         return false;
     }
 
@@ -703,14 +746,11 @@ void D3D12Renderer::shutdown() {
         waitForGpu();
     }
 
-    if (m_meshVertexBuffer && m_meshVertexMapped) {
-        m_meshVertexBuffer->Unmap(0, nullptr);
-        m_meshVertexMapped = nullptr;
+    for (auto& [id, gpu] : m_gpuSubTools) {
+        releaseGpuSubTool(gpu);
     }
-    m_meshVertexBuffer.Reset();
-    m_meshVertexCapacity = 0;
-    m_meshIndexBuffer.Reset();
-    m_meshIndexCount = 0;
+    m_gpuSubTools.clear();
+    m_drawOrder.clear();
 
     m_gridVertexBuffer.Reset();
     m_gridVertexCount = 0;

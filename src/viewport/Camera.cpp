@@ -12,29 +12,6 @@ constexpr float kMaxPitch = 1.52f;  // ~87 degrees
 
 }  // namespace
 
-Mat4 Mat4::identity() noexcept {
-    Mat4 r{};
-    r.m[0] = 1.0f;
-    r.m[5] = 1.0f;
-    r.m[10] = 1.0f;
-    r.m[15] = 1.0f;
-    return r;
-}
-
-Mat4 operator*(const Mat4& a, const Mat4& b) noexcept {
-    Mat4 r{};
-    for (int row = 0; row < 4; ++row) {
-        for (int col = 0; col < 4; ++col) {
-            float sum = 0.0f;
-            for (int k = 0; k < 4; ++k) {
-                sum += a.m[row * 4 + k] * b.m[k * 4 + col];
-            }
-            r.m[row * 4 + col] = sum;
-        }
-    }
-    return r;
-}
-
 void Camera::setViewportSize(std::uint32_t width, std::uint32_t height) noexcept {
     m_viewportWidth = std::max(1u, width);
     m_viewportHeight = std::max(1u, height);

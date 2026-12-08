@@ -1,6 +1,7 @@
 #include "app/MainWindow.hpp"
 #include "core/MeshPicker.hpp"
 #include "io/ObjIO.hpp"
+#include "io/PlyIO.hpp"
 #include "io/SforgeProjectIO.hpp"
 #include "io/StlIO.hpp"
 #include "viewport/D3D12Renderer.hpp"
@@ -10,21 +11,29 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QColorDialog>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDockWidget>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QLabel>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollArea>
 #include <QShortcut>
 #include <QSlider>
 #include <QStatusBar>
+#include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -47,13 +56,18 @@ constexpr int kStrengthMaxSlider = 100;
 }  // namespace
 
 MainWindow::MainWindow(QWidget* parent)
-    : QMainWindow(parent) {
+    : QMainWindow(parent),
+      m_autosave(m_document, this) {
     setupUi();
     setupMenusAndToolbar();
     setupBrushDock();
+    setupInspectorDock();
     applyBrushUiToViewport();
+    refreshInspectorUi();
     updateWindowTitleAndActions();
     updateStatusMetrics();
+    m_autosave.start(30000);
+    QTimer::singleShot(0, this, &MainWindow::checkCrashRecoveryOnStartup);
 }
 
 void MainWindow::setupUi() {
@@ -76,6 +90,25 @@ void MainWindow::setupUi() {
         updateWindowTitleAndActions();
         updateStatusMetrics();
     });
+    connect(m_viewportWindow,
+            &ViewportWindow::penTelemetryChanged,
+            this,
+            [this](float pressure, float tiltX, float tiltY, bool isEraser, bool active) {
+                if (!m_penTelemetryLabel) {
+                    return;
+                }
+                if (active) {
+                    const QString tip = isEraser ? QStringLiteral("Eraser") : QStringLiteral("Pen");
+                    m_penTelemetryLabel->setText(
+                        QStringLiteral("%1  P %2  Tilt %3, %4")
+                            .arg(tip)
+                            .arg(pressure, 0, 'f', 2)
+                            .arg(static_cast<int>(std::lround(tiltX)))
+                            .arg(static_cast<int>(std::lround(tiltY))));
+                } else {
+                    m_penTelemetryLabel->setText(QStringLiteral("Pen ready"));
+                }
+            });
 
     m_viewportContainer = QWidget::createWindowContainer(m_viewportWindow, m_viewportHost);
     m_viewportContainer->setFocusPolicy(Qt::StrongFocus);
@@ -85,9 +118,14 @@ void MainWindow::setupUi() {
     setCentralWidget(m_viewportHost);
 
     m_navHintLabel = new QLabel(
-        tr("LMB Sculpt  |  RMB / Alt+LMB Orbit  |  MMB Pan  |  Wheel Zoom  |  F Frame"), this);
+        tr("LMB Sculpt  |  Ctrl+LMB Mask  |  Shift+LMB Smooth  |  RMB Orbit  |  MMB Pan  |  Wheel Zoom"),
+        this);
     m_navHintLabel->setContentsMargins(8, 0, 8, 0);
     statusBar()->addWidget(m_navHintLabel, 1);
+
+    m_penTelemetryLabel = new QLabel(tr("Pen ready"), this);
+    m_penTelemetryLabel->setContentsMargins(8, 0, 8, 0);
+    statusBar()->addPermanentWidget(m_penTelemetryLabel);
 
     m_meshStatsLabel = new QLabel(this);
     m_meshStatsLabel->setContentsMargins(8, 0, 8, 0);
@@ -119,14 +157,20 @@ void MainWindow::setupMenusAndToolbar() {
 
     fileMenu->addSeparator();
 
-    QAction* importAction = fileMenu->addAction(tr("&Import OBJ / STL..."));
+    QAction* importAction = fileMenu->addAction(tr("&Import OBJ / STL / PLY..."));
     connect(importAction, &QAction::triggered, this, &MainWindow::onImportMesh);
+
+    QAction* importSubToolAction = fileMenu->addAction(tr("Import Mesh as Su&bTool..."));
+    connect(importSubToolAction, &QAction::triggered, this, &MainWindow::onImportSubTool);
 
     QAction* exportObjAction = fileMenu->addAction(tr("Export &OBJ..."));
     connect(exportObjAction, &QAction::triggered, this, &MainWindow::onExportObj);
 
     QAction* exportStlAction = fileMenu->addAction(tr("Export &STL (Binary)..."));
     connect(exportStlAction, &QAction::triggered, this, &MainWindow::onExportStl);
+
+    QAction* exportPlyAction = fileMenu->addAction(tr("Export &PLY (Binary)..."));
+    connect(exportPlyAction, &QAction::triggered, this, &MainWindow::onExportPly);
 
     fileMenu->addSeparator();
 
@@ -178,9 +222,14 @@ void MainWindow::setupBrushDock() {
     dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     dock->setFeatures(QDockWidget::DockWidgetMovable);
 
-    auto* panel = new QWidget(dock);
+    auto* scrollArea = new QScrollArea(dock);
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea->setFixedWidth(238);
+
+    auto* panel = new QWidget(scrollArea);
     panel->setObjectName(QStringLiteral("BrushPanel"));
-    panel->setFixedWidth(228);
 
     auto* root = new QVBoxLayout(panel);
     root->setContentsMargins(16, 12, 16, 16);
@@ -194,24 +243,88 @@ void MainWindow::setupBrushDock() {
     m_brushGroup = new QButtonGroup(panel);
     m_brushGroup->setExclusive(true);
 
+    auto* brushGrid = new QGridLayout();
+    brushGrid->setHorizontalSpacing(6);
+    brushGrid->setVerticalSpacing(6);
+
+    int brushCell = 0;
     auto addBrushButton = [&](const QString& label, BrushKind kind, const QKeySequence& shortcut) {
         auto* btn = new QPushButton(label, panel);
         btn->setCheckable(true);
         btn->setShortcut(shortcut);
         m_brushGroup->addButton(btn, static_cast<int>(kind));
-        root->addWidget(btn);
+        brushGrid->addWidget(btn, brushCell / 2, brushCell % 2);
+        ++brushCell;
         return btn;
     };
 
     QPushButton* drawBtn = addBrushButton(tr("Draw"), BrushKind::Draw, QKeySequence(Qt::Key_1));
-    addBrushButton(tr("Smooth"), BrushKind::Smooth, QKeySequence(Qt::Key_2));
+    addBrushButton(tr("Clay"), BrushKind::ClayBuildup, QKeySequence(Qt::Key_2));
     addBrushButton(tr("Inflate"), BrushKind::Inflate, QKeySequence(Qt::Key_3));
+    addBrushButton(tr("Smooth"), BrushKind::Smooth, QKeySequence(Qt::Key_4));
+    addBrushButton(tr("Crease"), BrushKind::Crease, QKeySequence(Qt::Key_5));
+    addBrushButton(tr("Pinch"), BrushKind::Pinch, QKeySequence(Qt::Key_6));
+    addBrushButton(tr("Flatten"), BrushKind::Flatten, QKeySequence(Qt::Key_7));
+    addBrushButton(tr("Move"), BrushKind::Move, QKeySequence(Qt::Key_8));
+    addBrushButton(tr("Mask"), BrushKind::Mask, QKeySequence(Qt::Key_9));
+    addBrushButton(tr("Paint"), BrushKind::Paint, QKeySequence(Qt::Key_0));
     drawBtn->setChecked(true);
+    root->addLayout(brushGrid);
 
     connect(m_brushGroup, &QButtonGroup::idClicked, this, [this](int id) {
         m_brushSettings.kind = static_cast<BrushKind>(id);
         applyBrushUiToViewport();
     });
+
+    // Alpha selector
+    auto* alphaLabel = new QLabel(tr("Alpha"), panel);
+    alphaLabel->setObjectName(QStringLiteral("SectionLabel"));
+    root->addWidget(alphaLabel);
+
+    m_alphaCombo = new QComboBox(panel);
+    m_alphaCombo->addItem(tr("Smooth Radial"), static_cast<int>(AlphaKind::SmoothRadial));
+    m_alphaCombo->addItem(tr("Sharp Radial"), static_cast<int>(AlphaKind::SharpRadial));
+    m_alphaCombo->addItem(tr("Square Clay"), static_cast<int>(AlphaKind::Square));
+    m_alphaCombo->addItem(tr("Organic Noise"), static_cast<int>(AlphaKind::Noise));
+    m_alphaCombo->addItem(tr("Load Image..."), static_cast<int>(AlphaKind::CustomImage));
+    connect(m_alphaCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
+        const auto kind = static_cast<AlphaKind>(m_alphaCombo->itemData(idx).toInt());
+        if (kind == AlphaKind::CustomImage) {
+            const QString path = QFileDialog::getOpenFileName(
+                this, tr("Load Brush Alpha"), QString(), tr("Images (*.png *.jpg *.jpeg *.bmp)"));
+            if (path.isEmpty()) {
+                m_alphaCombo->setCurrentIndex(0);
+                m_brushSettings.alpha = AlphaMap{};
+            } else {
+                QImage img(path);
+                if (img.isNull()) {
+                    QMessageBox::warning(this, tr("Alpha Load Failed"), tr("Could not read image file."));
+                    m_alphaCombo->setCurrentIndex(0);
+                    m_brushSettings.alpha = AlphaMap{};
+                } else {
+                    QImage gray = img.convertToFormat(QImage::Format_Grayscale8);
+                    AlphaMap custom;
+                    custom.kind = AlphaKind::CustomImage;
+                    custom.width = static_cast<std::uint32_t>(gray.width());
+                    custom.height = static_cast<std::uint32_t>(gray.height());
+                    custom.pixels.resize(static_cast<std::size_t>(custom.width) * custom.height);
+                    for (int y = 0; y < gray.height(); ++y) {
+                        const uchar* row = gray.constScanLine(y);
+                        for (int x = 0; x < gray.width(); ++x) {
+                            custom.pixels[static_cast<std::size_t>(y) * custom.width + x] =
+                                static_cast<float>(row[x]) / 255.0f;
+                        }
+                    }
+                    m_brushSettings.alpha = std::move(custom);
+                }
+            }
+        } else {
+            m_brushSettings.alpha = AlphaMap{};
+            m_brushSettings.alpha.kind = kind;
+        }
+        applyBrushUiToViewport();
+    });
+    root->addWidget(m_alphaCombo);
 
     // Radius control
     auto* radiusHeader = new QHBoxLayout();
@@ -274,7 +387,12 @@ void MainWindow::setupBrushDock() {
         }
     });
 
-    m_pressureCheck = new QCheckBox(tr("Tablet pressure"), panel);
+    // Stylus & Pen section
+    auto* stylusLabel = new QLabel(tr("Stylus & Pen"), panel);
+    stylusLabel->setObjectName(QStringLiteral("SectionLabel"));
+    root->addWidget(stylusLabel);
+
+    m_pressureCheck = new QCheckBox(tr("Pressure -> Strength"), panel);
     m_pressureCheck->setChecked(m_brushSettings.pressureSensitivity);
     connect(m_pressureCheck, &QCheckBox::toggled, this, [this](bool checked) {
         m_brushSettings.pressureSensitivity = checked;
@@ -282,9 +400,576 @@ void MainWindow::setupBrushDock() {
     });
     root->addWidget(m_pressureCheck);
 
+    m_pressureRadiusCheck = new QCheckBox(tr("Pressure -> Radius"), panel);
+    m_pressureRadiusCheck->setChecked(m_brushSettings.pressureAffectsRadius);
+    connect(m_pressureRadiusCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        m_brushSettings.pressureAffectsRadius = checked;
+        applyBrushUiToViewport();
+    });
+    root->addWidget(m_pressureRadiusCheck);
+
+    auto* gammaHeader = new QHBoxLayout();
+    auto* gammaLabel = new QLabel(tr("Pen Curve"), panel);
+    gammaLabel->setObjectName(QStringLiteral("SectionLabel"));
+    m_pressureGammaLabel = new QLabel(panel);
+    m_pressureGammaLabel->setObjectName(QStringLiteral("ValueReadout"));
+    gammaHeader->addWidget(gammaLabel);
+    gammaHeader->addStretch(1);
+    gammaHeader->addWidget(m_pressureGammaLabel);
+    root->addLayout(gammaHeader);
+
+    m_pressureGammaSlider = new QSlider(Qt::Horizontal, panel);
+    m_pressureGammaSlider->setRange(40, 250);
+    m_pressureGammaSlider->setValue(static_cast<int>(std::lround(m_brushSettings.pressureGamma * 100.0f)));
+    connect(m_pressureGammaSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_brushSettings.pressureGamma = static_cast<float>(val) / 100.0f;
+        applyBrushUiToViewport();
+    });
+    root->addWidget(m_pressureGammaSlider);
+
+    m_tiltAlphaCheck = new QCheckBox(tr("Tilt -> Alpha angle"), panel);
+    m_tiltAlphaCheck->setChecked(m_brushSettings.tiltRotatesAlpha);
+    connect(m_tiltAlphaCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        m_brushSettings.tiltRotatesAlpha = checked;
+        applyBrushUiToViewport();
+    });
+    root->addWidget(m_tiltAlphaCheck);
+
+    m_lazyMouseCheck = new QCheckBox(tr("LazyMouse stabilizer (L)"), panel);
+    m_lazyMouseCheck->setChecked(m_brushSettings.lazyMouse);
+    connect(m_lazyMouseCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        m_brushSettings.lazyMouse = checked;
+        applyBrushUiToViewport();
+    });
+    root->addWidget(m_lazyMouseCheck);
+
+    auto* lazyShortcut = new QShortcut(QKeySequence(Qt::Key_L), this);
+    lazyShortcut->setContext(Qt::ApplicationShortcut);
+    connect(lazyShortcut, &QShortcut::activated, this, [this]() {
+        if (m_lazyMouseCheck) {
+            m_lazyMouseCheck->toggle();
+        }
+    });
+
+    auto* lazyHeader = new QHBoxLayout();
+    auto* lazyLabel = new QLabel(tr("Stabilize"), panel);
+    lazyLabel->setObjectName(QStringLiteral("SectionLabel"));
+    m_lazySmoothLabel = new QLabel(panel);
+    m_lazySmoothLabel->setObjectName(QStringLiteral("ValueReadout"));
+    lazyHeader->addWidget(lazyLabel);
+    lazyHeader->addStretch(1);
+    lazyHeader->addWidget(m_lazySmoothLabel);
+    root->addLayout(lazyHeader);
+
+    m_lazySmoothSlider = new QSlider(Qt::Horizontal, panel);
+    m_lazySmoothSlider->setRange(10, 90);
+    m_lazySmoothSlider->setValue(static_cast<int>(std::lround(m_brushSettings.lazySmoothing * 100.0f)));
+    connect(m_lazySmoothSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_brushSettings.lazySmoothing = static_cast<float>(val) / 100.0f;
+        applyBrushUiToViewport();
+    });
+    root->addWidget(m_lazySmoothSlider);
+
+    auto* eraserRow = new QHBoxLayout();
+    auto* eraserLabel = new QLabel(tr("Eraser end"), panel);
+    eraserLabel->setObjectName(QStringLiteral("SectionLabel"));
+    m_eraserModeCombo = new QComboBox(panel);
+    m_eraserModeCombo->addItem(tr("Invert Brush"), static_cast<int>(EraserMode::InvertBrush));
+    m_eraserModeCombo->addItem(tr("Smooth"), static_cast<int>(EraserMode::Smooth));
+    connect(m_eraserModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        m_brushSettings.eraserMode = static_cast<EraserMode>(m_eraserModeCombo->itemData(idx).toInt());
+        applyBrushUiToViewport();
+    });
+    eraserRow->addWidget(eraserLabel);
+    eraserRow->addWidget(m_eraserModeCombo, 1);
+    root->addLayout(eraserRow);
+
+    m_invertCheck = new QCheckBox(tr("Invert stroke"), panel);
+    m_invertCheck->setChecked(m_brushSettings.invertStroke);
+    connect(m_invertCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        m_brushSettings.invertStroke = checked;
+        applyBrushUiToViewport();
+    });
+    root->addWidget(m_invertCheck);
+
+    // Paint color swatch
+    auto* paintRow = new QHBoxLayout();
+    auto* paintLabel = new QLabel(tr("Paint color"), panel);
+    paintLabel->setObjectName(QStringLiteral("SectionLabel"));
+    m_paintColorBtn = new QPushButton(tr("Pick"), panel);
+    m_paintColorBtn->setFixedHeight(26);
+    auto updateSwatch = [this]() {
+        if (!m_paintColorBtn) {
+            return;
+        }
+        const QColor c = QColor::fromRgbF(
+            m_brushSettings.paintColor.x, m_brushSettings.paintColor.y, m_brushSettings.paintColor.z);
+        m_paintColorBtn->setStyleSheet(
+            QStringLiteral("background-color: %1; color: %2; border: 1px solid #3b4150; border-radius: 4px;")
+                .arg(c.name(), c.lightness() > 130 ? QStringLiteral("#111317") : QStringLiteral("#f4f5f7")));
+    };
+    updateSwatch();
+    connect(m_paintColorBtn, &QPushButton::clicked, this, [this, updateSwatch]() {
+        const QColor initial = QColor::fromRgbF(
+            m_brushSettings.paintColor.x, m_brushSettings.paintColor.y, m_brushSettings.paintColor.z);
+        const QColor chosen = QColorDialog::getColor(initial, this, tr("Select Polypaint Color"));
+        if (chosen.isValid()) {
+            m_brushSettings.paintColor = {
+                static_cast<float>(chosen.redF()),
+                static_cast<float>(chosen.greenF()),
+                static_cast<float>(chosen.blueF()),
+            };
+            updateSwatch();
+            applyBrushUiToViewport();
+        }
+    });
+    paintRow->addWidget(paintLabel);
+    paintRow->addStretch(1);
+    paintRow->addWidget(m_paintColorBtn);
+    root->addLayout(paintRow);
+
+    // Mask actions
+    auto* maskLabel = new QLabel(tr("Mask"), panel);
+    maskLabel->setObjectName(QStringLiteral("SectionLabel"));
+    root->addWidget(maskLabel);
+
+    auto* maskRow = new QHBoxLayout();
+    maskRow->setSpacing(6);
+    auto* clearMaskBtn = new QPushButton(tr("Clear"), panel);
+    auto* invertMaskBtn = new QPushButton(tr("Invert"), panel);
+    auto* blurMaskBtn = new QPushButton(tr("Blur"), panel);
+    maskRow->addWidget(clearMaskBtn);
+    maskRow->addWidget(invertMaskBtn);
+    maskRow->addWidget(blurMaskBtn);
+    root->addLayout(maskRow);
+
+    connect(clearMaskBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.clearActiveMask(true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            updateWindowTitleAndActions();
+        }
+    });
+    connect(invertMaskBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.invertActiveMask(true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            updateWindowTitleAndActions();
+        }
+    });
+    connect(blurMaskBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.blurActiveMask(true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            updateWindowTitleAndActions();
+        }
+    });
+
+    root->addStretch(1);
+    scrollArea->setWidget(panel);
+    dock->setWidget(scrollArea);
+    addDockWidget(Qt::LeftDockWidgetArea, dock);
+}
+
+void MainWindow::setupInspectorDock() {
+    auto* dock = new QDockWidget(tr("Scene"), this);
+    dock->setAllowedAreas(Qt::RightDockWidgetArea | Qt::LeftDockWidgetArea);
+    dock->setFeatures(QDockWidget::DockWidgetMovable);
+
+    auto* panel = new QWidget(dock);
+    panel->setObjectName(QStringLiteral("InspectorPanel"));
+    panel->setFixedWidth(256);
+
+    auto* root = new QVBoxLayout(panel);
+    root->setContentsMargins(14, 12, 14, 14);
+    root->setSpacing(10);
+
+    // SubTools section
+    auto* stLabel = new QLabel(tr("SubTools"), panel);
+    stLabel->setObjectName(QStringLiteral("SectionLabel"));
+    root->addWidget(stLabel);
+
+    m_subToolList = new QListWidget(panel);
+    m_subToolList->setMinimumHeight(140);
+    m_subToolList->setMaximumHeight(220);
+    connect(m_subToolList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (m_updatingInspectorUi || row < 0) {
+            return;
+        }
+        if (m_document.setActiveSubTool(static_cast<std::size_t>(row))) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateStatusMetrics();
+        }
+    });
+    connect(m_subToolList, &QListWidget::itemChanged, this, [this](QListWidgetItem* item) {
+        if (m_updatingInspectorUi || !item) {
+            return;
+        }
+        const int row = m_subToolList->row(item);
+        if (row >= 0) {
+            const bool vis = (item->checkState() == Qt::Checked);
+            if (m_document.setSubToolVisible(static_cast<std::size_t>(row), vis)) {
+                if (m_viewportWindow) {
+                    m_viewportWindow->syncDocument();
+                }
+            }
+        }
+    });
+    root->addWidget(m_subToolList);
+
+    auto* stBtnRow = new QHBoxLayout();
+    stBtnRow->setSpacing(6);
+    auto* addSphereBtn = new QPushButton(tr("+ Sphere"), panel);
+    auto* dupBtn = new QPushButton(tr("Duplicate"), panel);
+    auto* delBtn = new QPushButton(tr("Delete"), panel);
+    stBtnRow->addWidget(addSphereBtn);
+    stBtnRow->addWidget(dupBtn);
+    stBtnRow->addWidget(delBtn);
+    root->addLayout(stBtnRow);
+
+    connect(addSphereBtn, &QPushButton::clicked, this, [this]() {
+        const std::size_t num = m_document.subTools().size() + 1;
+        m_document.addSubTool(makeSubdividedSphere(0.75f, 14),
+                              "Sphere " + std::to_string(num),
+                              true);
+        if (m_viewportWindow) {
+            m_viewportWindow->syncDocument();
+        }
+        refreshInspectorUi();
+        updateWindowTitleAndActions();
+        updateStatusMetrics();
+    });
+    connect(dupBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.duplicateActiveSubTool(true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+        }
+    });
+    connect(delBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.removeActiveSubTool(true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+        }
+    });
+
+    // Transform section
+    auto* xformHeader = new QHBoxLayout();
+    auto* xformLabel = new QLabel(tr("Transform"), panel);
+    xformLabel->setObjectName(QStringLiteral("SectionLabel"));
+    auto* resetXformBtn = new QPushButton(tr("Reset"), panel);
+    resetXformBtn->setFixedHeight(22);
+    connect(resetXformBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.setActiveSubToolTransform(Transform{}, true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+        }
+    });
+    xformHeader->addWidget(xformLabel);
+    xformHeader->addStretch(1);
+    xformHeader->addWidget(resetXformBtn);
+    root->addLayout(xformHeader);
+
+    auto* grid = new QGridLayout();
+    grid->setHorizontalSpacing(6);
+    grid->setVerticalSpacing(6);
+
+    auto makeSpin = [&](double minV, double maxV, double step, int decimals) {
+        auto* spin = new QDoubleSpinBox(panel);
+        spin->setRange(minV, maxV);
+        spin->setSingleStep(step);
+        spin->setDecimals(decimals);
+        spin->setKeyboardTracking(false);
+        connect(spin,
+                QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+                this,
+                [this](double) { applyTransformUiToActiveSubTool(); });
+        return spin;
+    };
+
+    const char* rowLabels[3] = {"Pos", "Rot", "Scale"};
+    for (int r = 0; r < 3; ++r) {
+        auto* lbl = new QLabel(tr(rowLabels[r]), panel);
+        lbl->setObjectName(QStringLiteral("SectionLabel"));
+        grid->addWidget(lbl, r, 0);
+        for (int c = 0; c < 3; ++c) {
+            QDoubleSpinBox* spin = nullptr;
+            if (r == 0) {
+                spin = makeSpin(-50.0, 50.0, 0.1, 2);
+                m_posSpin[c] = spin;
+            } else if (r == 1) {
+                spin = makeSpin(-360.0, 360.0, 5.0, 1);
+                m_rotSpin[c] = spin;
+            } else {
+                spin = makeSpin(0.05, 20.0, 0.1, 2);
+                m_scaleSpin[c] = spin;
+            }
+            grid->addWidget(spin, r, c + 1);
+        }
+    }
+    root->addLayout(grid);
+
+    // Geometry / Subdivision section
+    auto* geomHeader = new QHBoxLayout();
+    auto* geomLabel = new QLabel(tr("Geometry"), panel);
+    geomLabel->setObjectName(QStringLiteral("SectionLabel"));
+    m_subdivLabel = new QLabel(tr("Lv 1 / 1"), panel);
+    m_subdivLabel->setObjectName(QStringLiteral("ValueReadout"));
+    geomHeader->addWidget(geomLabel);
+    geomHeader->addStretch(1);
+    geomHeader->addWidget(m_subdivLabel);
+    root->addLayout(geomHeader);
+
+    auto* subdivRow = new QHBoxLayout();
+    subdivRow->setSpacing(6);
+    m_lowerSubdivBtn = new QPushButton(tr("Lower"), panel);
+    m_higherSubdivBtn = new QPushButton(tr("Higher"), panel);
+    auto* subdivideBtn = new QPushButton(tr("Subdivide"), panel);
+    subdivRow->addWidget(m_lowerSubdivBtn);
+    subdivRow->addWidget(m_higherSubdivBtn);
+    subdivRow->addWidget(subdivideBtn);
+    root->addLayout(subdivRow);
+
+    connect(subdivideBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.subdivideActiveSubTool(true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+        }
+    });
+    connect(m_lowerSubdivBtn, &QPushButton::clicked, this, [this]() {
+        const std::size_t cur = m_document.activeSubTool().activeSubdivLevel;
+        if (cur > 0 && m_document.setActiveSubdivisionLevel(cur - 1)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateStatusMetrics();
+        }
+    });
+    connect(m_higherSubdivBtn, &QPushButton::clicked, this, [this]() {
+        const auto& st = m_document.activeSubTool();
+        if (st.activeSubdivLevel + 1 < st.subdivisionCount() &&
+            m_document.setActiveSubdivisionLevel(st.activeSubdivLevel + 1)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateStatusMetrics();
+        }
+    });
+
+    // Sculpt Layers section
+    auto* layersHeader = new QHBoxLayout();
+    auto* layersLabel = new QLabel(tr("Layers"), panel);
+    layersLabel->setObjectName(QStringLiteral("SectionLabel"));
+    m_layerIntensityLabel = new QLabel(tr("1.00"), panel);
+    m_layerIntensityLabel->setObjectName(QStringLiteral("ValueReadout"));
+    layersHeader->addWidget(layersLabel);
+    layersHeader->addStretch(1);
+    layersHeader->addWidget(m_layerIntensityLabel);
+    root->addLayout(layersHeader);
+
+    m_layerList = new QListWidget(panel);
+    m_layerList->setMinimumHeight(90);
+    m_layerList->setMaximumHeight(150);
+    connect(m_layerList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (m_updatingInspectorUi) {
+            return;
+        }
+        if (row >= 0) {
+            m_document.setActiveLayer(static_cast<std::size_t>(row));
+        } else {
+            m_document.setActiveLayer(std::nullopt);
+        }
+        refreshInspectorUi();
+    });
+    connect(m_layerList, &QListWidget::itemChanged, this, [this](QListWidgetItem* item) {
+        if (m_updatingInspectorUi || !item) {
+            return;
+        }
+        const int row = m_layerList->row(item);
+        if (row >= 0) {
+            const bool vis = (item->checkState() == Qt::Checked);
+            if (m_document.setLayerVisible(static_cast<std::size_t>(row), vis)) {
+                if (m_viewportWindow) {
+                    m_viewportWindow->syncDocument();
+                }
+            }
+        }
+    });
+    root->addWidget(m_layerList);
+
+    m_layerIntensitySlider = new QSlider(Qt::Horizontal, panel);
+    m_layerIntensitySlider->setRange(-100, 200);
+    m_layerIntensitySlider->setValue(100);
+    connect(m_layerIntensitySlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_updatingInspectorUi) {
+            return;
+        }
+        const auto& st = m_document.activeSubTool();
+        if (st.activeLayerIndex.has_value()) {
+            const float intensity = static_cast<float>(val) / 100.0f;
+            if (m_layerIntensityLabel) {
+                m_layerIntensityLabel->setText(QString::number(intensity, 'f', 2));
+            }
+            if (m_document.setLayerIntensity(*st.activeLayerIndex, intensity)) {
+                if (m_viewportWindow) {
+                    m_viewportWindow->syncDocument();
+                }
+            }
+        }
+    });
+    root->addWidget(m_layerIntensitySlider);
+
+    auto* layerBtnRow = new QHBoxLayout();
+    layerBtnRow->setSpacing(6);
+    auto* addLayerBtn = new QPushButton(tr("+ Layer"), panel);
+    auto* delLayerBtn = new QPushButton(tr("Delete"), panel);
+    auto* bakeLayerBtn = new QPushButton(tr("Bake"), panel);
+    layerBtnRow->addWidget(addLayerBtn);
+    layerBtnRow->addWidget(delLayerBtn);
+    layerBtnRow->addWidget(bakeLayerBtn);
+    root->addLayout(layerBtnRow);
+
+    connect(addLayerBtn, &QPushButton::clicked, this, [this]() {
+        m_document.addLayer("", true);
+        refreshInspectorUi();
+        updateWindowTitleAndActions();
+    });
+    connect(delLayerBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.deleteActiveLayer(true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+        }
+    });
+    connect(bakeLayerBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.bakeAllLayers(true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+        }
+    });
+
     root->addStretch(1);
     dock->setWidget(panel);
-    addDockWidget(Qt::LeftDockWidgetArea, dock);
+    addDockWidget(Qt::RightDockWidgetArea, dock);
+}
+
+void MainWindow::refreshInspectorUi() {
+    m_updatingInspectorUi = true;
+    if (m_subToolList) {
+        m_subToolList->clear();
+        const auto& list = m_document.subTools();
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const SubTool& st = list[i];
+            auto* item = new QListWidgetItem(QString::fromStdString(st.name), m_subToolList);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+            item->setCheckState(st.visible ? Qt::Checked : Qt::Unchecked);
+        }
+        m_subToolList->setCurrentRow(static_cast<int>(m_document.activeSubToolIndex()));
+    }
+
+    if (!m_document.subTools().empty()) {
+        const Transform& t = m_document.activeSubTool().transform;
+        if (m_posSpin[0]) {
+            m_posSpin[0]->setValue(t.position.x);
+            m_posSpin[1]->setValue(t.position.y);
+            m_posSpin[2]->setValue(t.position.z);
+            m_rotSpin[0]->setValue(t.rotationDegrees.x);
+            m_rotSpin[1]->setValue(t.rotationDegrees.y);
+            m_rotSpin[2]->setValue(t.rotationDegrees.z);
+            m_scaleSpin[0]->setValue(t.scale.x);
+            m_scaleSpin[1]->setValue(t.scale.y);
+            m_scaleSpin[2]->setValue(t.scale.z);
+        }
+        const SubTool& st = m_document.activeSubTool();
+        if (m_subdivLabel) {
+            m_subdivLabel->setText(
+                QStringLiteral("Lv %1 / %2").arg(st.activeSubdivLevel + 1).arg(st.subdivisionCount()));
+        }
+        if (m_lowerSubdivBtn) {
+            m_lowerSubdivBtn->setEnabled(st.activeSubdivLevel > 0);
+        }
+        if (m_higherSubdivBtn) {
+            m_higherSubdivBtn->setEnabled(st.activeSubdivLevel + 1 < st.subdivisionCount());
+        }
+        if (m_layerList) {
+            m_layerList->clear();
+            for (const SculptLayer& layer : st.layers) {
+                auto* item = new QListWidgetItem(QString::fromStdString(layer.name), m_layerList);
+                item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+                item->setCheckState(layer.visible ? Qt::Checked : Qt::Unchecked);
+            }
+            if (st.activeLayerIndex.has_value() && *st.activeLayerIndex < st.layers.size()) {
+                m_layerList->setCurrentRow(static_cast<int>(*st.activeLayerIndex));
+                const float intensity = st.layers[*st.activeLayerIndex].intensity;
+                if (m_layerIntensitySlider) {
+                    m_layerIntensitySlider->setEnabled(true);
+                    m_layerIntensitySlider->setValue(static_cast<int>(std::lround(intensity * 100.0f)));
+                }
+                if (m_layerIntensityLabel) {
+                    m_layerIntensityLabel->setText(QString::number(intensity, 'f', 2));
+                }
+            } else {
+                if (m_layerIntensitySlider) {
+                    m_layerIntensitySlider->setEnabled(false);
+                    m_layerIntensitySlider->setValue(100);
+                }
+                if (m_layerIntensityLabel) {
+                    m_layerIntensityLabel->setText(QStringLiteral("--"));
+                }
+            }
+        }
+    }
+    m_updatingInspectorUi = false;
+}
+
+void MainWindow::applyTransformUiToActiveSubTool() {
+    if (m_updatingInspectorUi || !m_posSpin[0]) {
+        return;
+    }
+    Transform t;
+    t.position = {static_cast<float>(m_posSpin[0]->value()),
+                  static_cast<float>(m_posSpin[1]->value()),
+                  static_cast<float>(m_posSpin[2]->value())};
+    t.rotationDegrees = {static_cast<float>(m_rotSpin[0]->value()),
+                         static_cast<float>(m_rotSpin[1]->value()),
+                         static_cast<float>(m_rotSpin[2]->value())};
+    t.scale = {static_cast<float>(m_scaleSpin[0]->value()),
+               static_cast<float>(m_scaleSpin[1]->value()),
+               static_cast<float>(m_scaleSpin[2]->value())};
+
+    if (m_document.setActiveSubToolTransform(t, true)) {
+        if (m_viewportWindow) {
+            m_viewportWindow->syncDocument();
+        }
+        updateWindowTitleAndActions();
+    }
 }
 
 void MainWindow::applyBrushUiToViewport() {
@@ -293,6 +978,12 @@ void MainWindow::applyBrushUiToViewport() {
     }
     if (m_strengthValueLabel) {
         m_strengthValueLabel->setText(QString::number(m_brushSettings.strength, 'f', 2));
+    }
+    if (m_pressureGammaLabel) {
+        m_pressureGammaLabel->setText(QString::number(m_brushSettings.pressureGamma, 'f', 2));
+    }
+    if (m_lazySmoothLabel) {
+        m_lazySmoothLabel->setText(QString::number(m_brushSettings.lazySmoothing, 'f', 2));
     }
     if (m_viewportWindow) {
         m_viewportWindow->setBrushSettings(m_brushSettings);
@@ -315,6 +1006,7 @@ void MainWindow::performUndo() {
         if (m_viewportWindow) {
             m_viewportWindow->syncDocument();
         }
+        refreshInspectorUi();
         updateWindowTitleAndActions();
         updateStatusMetrics();
     }
@@ -325,6 +1017,7 @@ void MainWindow::performRedo() {
         if (m_viewportWindow) {
             m_viewportWindow->syncDocument();
         }
+        refreshInspectorUi();
         updateWindowTitleAndActions();
         updateStatusMetrics();
     }
@@ -383,6 +1076,7 @@ void MainWindow::onNewDocument() {
     if (m_viewportWindow) {
         m_viewportWindow->setDocument(&m_document);
     }
+    refreshInspectorUi();
     updateWindowTitleAndActions();
     updateStatusMetrics();
 }
@@ -414,12 +1108,16 @@ void MainWindow::onOpenProject() {
         return;
     }
 
-    m_document.replaceMesh(std::move(result.value->mesh()), result.value->name());
+    m_document.replaceSubTools(std::move(result.value->subTools()),
+                               result.value->activeSubToolIndex(),
+                               result.value->name());
     m_document.markSaved();
+    m_autosave.clearRecoverySnapshot();
     m_currentFilePath = path;
     if (m_viewportWindow) {
         m_viewportWindow->setDocument(&m_document);
     }
+    refreshInspectorUi();
     updateWindowTitleAndActions();
     updateStatusMetrics();
 }
@@ -452,6 +1150,7 @@ bool MainWindow::onSaveProject() {
     }
 
     m_document.markSaved();
+    m_autosave.clearRecoverySnapshot();
     updateWindowTitleAndActions();
     return true;
 }
@@ -474,7 +1173,10 @@ void MainWindow::onImportMesh() {
         return;
     }
     const QString path = QFileDialog::getOpenFileName(
-        this, tr("Import Mesh"), QString(), tr("Meshes (*.obj *.stl);;Wavefront OBJ (*.obj);;STL (*.stl)"));
+        this,
+        tr("Import Mesh"),
+        QString(),
+        tr("Meshes (*.obj *.stl *.ply);;Wavefront OBJ (*.obj);;STL (*.stl);;PLY (*.ply)"));
     if (path.isEmpty()) {
         return;
     }
@@ -490,8 +1192,14 @@ void MainWindow::onImportMesh() {
     std::istringstream iss(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())),
                            std::ios::binary);
 
-    const bool isStl = path.endsWith(QStringLiteral(".stl"), Qt::CaseInsensitive);
-    auto result = isStl ? readStl(iss) : readObj(iss);
+    IoResult<Mesh> result;
+    if (path.endsWith(QStringLiteral(".stl"), Qt::CaseInsensitive)) {
+        result = readStl(iss);
+    } else if (path.endsWith(QStringLiteral(".ply"), Qt::CaseInsensitive)) {
+        result = readPly(iss);
+    } else {
+        result = readObj(iss);
+    }
     if (!result.ok()) {
         QMessageBox::warning(this, tr("Import Failed"), QString::fromStdString(result.error));
         return;
@@ -501,7 +1209,7 @@ void MainWindow::onImportMesh() {
         QMessageBox::information(
             this,
             tr("High-Density Mesh"),
-            tr("This mesh has %1 triangles, which exceeds the Phase 1 interactive target (%2). "
+            tr("This mesh has %1 triangles, which exceeds the Phase 1/2 interactive target (%2). "
                "Sculpting responsiveness may be reduced.")
                 .arg(result.value->triangleCount())
                 .arg(MeshPicker::kRecommendedMaxTriangles));
@@ -514,6 +1222,52 @@ void MainWindow::onImportMesh() {
     if (m_viewportWindow) {
         m_viewportWindow->setDocument(&m_document);
     }
+    refreshInspectorUi();
+    updateWindowTitleAndActions();
+    updateStatusMetrics();
+}
+
+void MainWindow::onImportSubTool() {
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        tr("Import Mesh as SubTool"),
+        QString(),
+        tr("Meshes (*.obj *.stl *.ply);;Wavefront OBJ (*.obj);;STL (*.stl);;PLY (*.ply)"));
+    if (path.isEmpty()) {
+        return;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(
+            this, tr("Import Failed"), tr("Could not open file:\n%1").arg(file.errorString()));
+        return;
+    }
+
+    const QByteArray bytes = file.readAll();
+    std::istringstream iss(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())),
+                           std::ios::binary);
+
+    IoResult<Mesh> result;
+    if (path.endsWith(QStringLiteral(".stl"), Qt::CaseInsensitive)) {
+        result = readStl(iss);
+    } else if (path.endsWith(QStringLiteral(".ply"), Qt::CaseInsensitive)) {
+        result = readPly(iss);
+    } else {
+        result = readObj(iss);
+    }
+    if (!result.ok()) {
+        QMessageBox::warning(this, tr("Import Failed"), QString::fromStdString(result.error));
+        return;
+    }
+
+    m_document.addSubTool(std::move(*result.value),
+                          QFileInfo(path).completeBaseName().toStdString(),
+                          true);
+    if (m_viewportWindow) {
+        m_viewportWindow->syncDocument();
+    }
+    refreshInspectorUi();
     updateWindowTitleAndActions();
     updateStatusMetrics();
 }
@@ -568,11 +1322,78 @@ void MainWindow::onExportStl() {
     }
 }
 
+void MainWindow::onExportPly() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Export Binary PLY"), QString(), tr("PLY Mesh (*.ply)"));
+    if (path.isEmpty()) {
+        return;
+    }
+
+    std::ostringstream oss(std::ios::binary);
+    const IoStatus status = writeBinaryPly(oss, m_document.mesh());
+    if (!status.ok) {
+        QMessageBox::warning(this, tr("Export Failed"), QString::fromStdString(status.error));
+        return;
+    }
+
+    const std::string payload = oss.str();
+    QSaveFile saveFile(path);
+    if (!saveFile.open(QIODevice::WriteOnly) ||
+        saveFile.write(payload.data(), static_cast<qint64>(payload.size())) !=
+            static_cast<qint64>(payload.size()) ||
+        !saveFile.commit()) {
+        QMessageBox::warning(
+            this, tr("Export Failed"), tr("Could not write PLY file:\n%1").arg(saveFile.errorString()));
+    }
+}
+
+void MainWindow::checkCrashRecoveryOnStartup() {
+    if (!m_autosave.hasRecoverySnapshot()) {
+        return;
+    }
+    const auto choice = QMessageBox::question(
+        this,
+        tr("Recover Unsaved Work"),
+        tr("SculptForge found an autosaved recovery snapshot from a previous session.\n\n"
+           "Would you like to restore it?"),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::Yes);
+    if (choice != QMessageBox::Yes) {
+        m_autosave.clearRecoverySnapshot();
+        return;
+    }
+
+    QFile file(m_autosave.recoveryFilePath());
+    if (!file.open(QIODevice::ReadOnly)) {
+        m_autosave.clearRecoverySnapshot();
+        return;
+    }
+    const QByteArray bytes = file.readAll();
+    std::istringstream iss(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())),
+                           std::ios::binary);
+    auto result = readSforgeStream(iss);
+    if (result.ok()) {
+        m_document.replaceSubTools(std::move(result.value->subTools()),
+                                   result.value->activeSubToolIndex(),
+                                   result.value->name());
+        m_currentFilePath.clear();
+        if (m_viewportWindow) {
+            m_viewportWindow->setDocument(&m_document);
+        }
+        refreshInspectorUi();
+        updateWindowTitleAndActions();
+        updateStatusMetrics();
+    }
+    m_autosave.clearRecoverySnapshot();
+}
+
 void MainWindow::closeEvent(QCloseEvent* event) {
     if (!confirmDiscardChanges()) {
         event->ignore();
         return;
     }
+    m_autosave.stop();
+    m_autosave.clearRecoverySnapshot();
     if (m_viewportWindow) {
         m_viewportWindow->shutdownRenderer();
         m_viewportWindow->close();

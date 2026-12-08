@@ -14,12 +14,20 @@ include(CTest)
 
 add_library(SculptForgeCore STATIC
     src/core/Vec3.hpp
+    src/core/Transform.hpp
     src/core/Mesh.hpp
     src/core/Mesh.cpp
     src/core/MeshTopology.hpp
     src/core/MeshTopology.cpp
     src/core/MeshPicker.hpp
     src/core/MeshPicker.cpp
+    src/core/Subdivision.hpp
+    src/core/Subdivision.cpp
+    src/core/SculptLayer.hpp
+    src/core/SubTool.hpp
+    src/core/SubTool.cpp
+    src/core/Alpha.hpp
+    src/core/Alpha.cpp
     src/core/Brush.hpp
     src/core/Brush.cpp
     src/core/UndoHistory.hpp
@@ -48,6 +56,8 @@ add_library(SculptForgeIO STATIC
     src/io/ObjIO.cpp
     src/io/StlIO.hpp
     src/io/StlIO.cpp
+    src/io/PlyIO.hpp
+    src/io/PlyIO.cpp
     src/io/SforgeProjectIO.hpp
     src/io/SforgeProjectIO.cpp
 )
@@ -84,6 +94,48 @@ if(BUILD_TESTING)
         target_compile_options(io_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
     endif()
     add_test(NAME io_tests COMMAND io_tests)
+
+    add_executable(subtool_tests tests/subtool_tests.cpp)
+    target_link_libraries(subtool_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(subtool_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME subtool_tests COMMAND subtool_tests)
+
+    add_executable(mask_paint_tests tests/mask_paint_tests.cpp)
+    target_link_libraries(mask_paint_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(mask_paint_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME mask_paint_tests COMMAND mask_paint_tests)
+
+    add_executable(brush_v2_tests tests/brush_v2_tests.cpp)
+    target_link_libraries(brush_v2_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(brush_v2_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME brush_v2_tests COMMAND brush_v2_tests)
+
+    add_executable(subdivision_tests tests/subdivision_tests.cpp)
+    target_link_libraries(subdivision_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(subdivision_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME subdivision_tests COMMAND subdivision_tests)
+
+    add_executable(layer_tests tests/layer_tests.cpp)
+    target_link_libraries(layer_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(layer_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME layer_tests COMMAND layer_tests)
+
+    add_executable(io_v2_tests tests/io_v2_tests.cpp)
+    target_link_libraries(io_v2_tests PRIVATE SculptForgeIO)
+    if(MSVC)
+        target_compile_options(io_v2_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME io_v2_tests COMMAND io_v2_tests)
 endif()
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
@@ -156,6 +208,8 @@ qt_add_executable(SculptForge
     WIN32
     src/main.cpp
     src/app/StudioTheme.hpp
+    src/app/AutosaveManager.hpp
+    src/app/AutosaveManager.cpp
     src/app/MainWindow.hpp
     src/app/MainWindow.cpp
     src/viewport/Camera.hpp

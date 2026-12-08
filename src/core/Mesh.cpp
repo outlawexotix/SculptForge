@@ -73,7 +73,18 @@ void recomputeNormalsForVertices(Mesh& mesh, std::span<const std::uint32_t> touc
     recomputeNormals(mesh);
 }
 
+void ensureAttributes(Mesh& mesh) {
+    const std::size_t vCount = mesh.vertices.size();
+    if (mesh.colors.size() != vCount) {
+        mesh.colors.resize(vCount, Mesh::kDefaultClayColor);
+    }
+    if (mesh.masks.size() != vCount) {
+        mesh.masks.resize(vCount, 0.0f);
+    }
+}
+
 void rebuildDerivedData(Mesh& mesh) {
+    ensureAttributes(mesh);
     recomputeBounds(mesh);
     mesh.adjacency = buildVertexAdjacency(mesh);
     recomputeNormals(mesh);

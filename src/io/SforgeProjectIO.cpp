@@ -1,5 +1,6 @@
 #include "io/SforgeProjectIO.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -12,8 +13,11 @@ namespace sculptforge {
 namespace {
 
 constexpr std::array<char, 4> kMagic{'S', 'F', 'G', 'E'};
-constexpr std::uint32_t kSchemaVersion = 1;
-constexpr std::uint32_t kMaxChunks = 64;
+constexpr std::uint32_t kSchemaVersionV1 = 1;
+constexpr std::uint32_t kSchemaVersionV2 = 2;
+constexpr std::uint32_t kMaxChunks = 512;
+constexpr std::uint32_t kMaxSubTools = 256;
+constexpr std::uint32_t kMaxLayersPerSubTool = 64;
 constexpr std::uint32_t kMaxNameLength = 4096;
 constexpr std::uint32_t kMaxVertices = 5000000;
 constexpr std::uint32_t kMaxIndices = 30000000;
@@ -37,10 +41,21 @@ void appendLeU32(std::vector<std::uint8_t>& buf, std::uint32_t v) {
     buf.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
 }
 
+void appendLeU64(std::vector<std::uint8_t>& buf, std::uint64_t v) {
+    appendLeU32(buf, static_cast<std::uint32_t>(v & 0xFFFFFFFFull));
+    appendLeU32(buf, static_cast<std::uint32_t>((v >> 32u) & 0xFFFFFFFFull));
+}
+
 void appendLeF32(std::vector<std::uint8_t>& buf, float f) {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &f, sizeof(float));
     appendLeU32(buf, bits);
+}
+
+void appendVec3(std::vector<std::uint8_t>& buf, const Vec3& v) {
+    appendLeF32(buf, v.x);
+    appendLeF32(buf, v.y);
+    appendLeF32(buf, v.z);
 }
 
 void appendChunk(std::vector<std::uint8_t>& body,
@@ -51,10 +66,14 @@ void appendChunk(std::vector<std::uint8_t>& body,
     body.insert(body.end(), payload.begin(), payload.end());
 }
 
+bool readU8(const std::uint8_t* data, std::size_t size, std::size_t& offset, std::uint8_t& out) noexcept {
+    if (offset + 1 > size) return false;
+    out = data[offset++];
+    return true;
+}
+
 bool readLeU32(const std::uint8_t* data, std::size_t size, std::size_t& offset, std::uint32_t& out) noexcept {
-    if (offset + 4 > size) {
-        return false;
-    }
+    if (offset + 4 > size) return false;
     out = static_cast<std::uint32_t>(data[offset]) |
           (static_cast<std::uint32_t>(data[offset + 1]) << 8) |
           (static_cast<std::uint32_t>(data[offset + 2]) << 16) |
@@ -63,61 +82,372 @@ bool readLeU32(const std::uint8_t* data, std::size_t size, std::size_t& offset, 
     return true;
 }
 
+bool readLeU64(const std::uint8_t* data, std::size_t size, std::size_t& offset, std::uint64_t& out) noexcept {
+    std::uint32_t lo = 0, hi = 0;
+    if (!readLeU32(data, size, offset, lo) || !readLeU32(data, size, offset, hi)) return false;
+    out = static_cast<std::uint64_t>(lo) | (static_cast<std::uint64_t>(hi) << 32u);
+    return true;
+}
+
 bool readLeF32(const std::uint8_t* data, std::size_t size, std::size_t& offset, float& out) noexcept {
     std::uint32_t bits = 0;
-    if (!readLeU32(data, size, offset, bits)) {
-        return false;
-    }
+    if (!readLeU32(data, size, offset, bits)) return false;
     std::memcpy(&out, &bits, sizeof(float));
     return true;
+}
+
+bool readVec3(const std::uint8_t* data, std::size_t size, std::size_t& offset, Vec3& out) noexcept {
+    return readLeF32(data, size, offset, out.x) &&
+           readLeF32(data, size, offset, out.y) &&
+           readLeF32(data, size, offset, out.z) &&
+           isFinite(out);
+}
+
+IoResult<Document> readV1Body(const std::uint8_t* data,
+                              std::size_t totalSize,
+                              std::size_t offset,
+                              std::uint32_t chunkCount) {
+    std::string docName = "Untitled";
+    Mesh mesh;
+    bool hasMesh = false;
+
+    for (std::uint32_t c = 0; c < chunkCount; ++c) {
+        if (offset + 8 > totalSize) {
+            return IoResult<Document>::failure("Truncated v1 chunk header in .sforge file.");
+        }
+        char tag[4];
+        std::memcpy(tag, data + offset, 4);
+        offset += 4;
+
+        std::uint32_t chunkLen = 0;
+        if (!readLeU32(data, totalSize, offset, chunkLen) || offset + chunkLen > totalSize) {
+            return IoResult<Document>::failure("Invalid or truncated v1 chunk payload.");
+        }
+        const std::size_t chunkStart = offset;
+        const std::size_t chunkEnd = offset + chunkLen;
+
+        if (std::memcmp(tag, "NAME", 4) == 0) {
+            if (chunkLen > kMaxNameLength) {
+                return IoResult<Document>::failure("Document name chunk exceeds safety limit.");
+            }
+            docName.assign(reinterpret_cast<const char*>(data + chunkStart), chunkLen);
+        } else if (std::memcmp(tag, "MESH", 4) == 0) {
+            std::size_t pOff = chunkStart;
+            std::uint32_t vCount = 0, iCount = 0;
+            if (!readLeU32(data, chunkEnd, pOff, vCount) || !readLeU32(data, chunkEnd, pOff, iCount)) {
+                return IoResult<Document>::failure("Truncated v1 MESH chunk header.");
+            }
+            if (vCount == 0 || iCount < 3 || (iCount % 3) != 0 ||
+                vCount > kMaxVertices || iCount > kMaxIndices) {
+                return IoResult<Document>::failure("Invalid vertex or index count in v1 MESH chunk.");
+            }
+            const std::uint64_t expectedBytes =
+                8ull + static_cast<std::uint64_t>(vCount) * 12ull + static_cast<std::uint64_t>(iCount) * 4ull;
+            if (expectedBytes != chunkLen) {
+                return IoResult<Document>::failure("v1 MESH chunk length mismatch.");
+            }
+
+            mesh.vertices.resize(vCount);
+            for (std::uint32_t i = 0; i < vCount; ++i) {
+                if (!readVec3(data, chunkEnd, pOff, mesh.vertices[i])) {
+                    return IoResult<Document>::failure("Invalid vertex in v1 MESH chunk.");
+                }
+            }
+            mesh.indices.resize(iCount);
+            for (std::uint32_t i = 0; i < iCount; ++i) {
+                std::uint32_t idx = 0;
+                if (!readLeU32(data, chunkEnd, pOff, idx) || idx >= vCount) {
+                    return IoResult<Document>::failure("Out-of-range index in v1 MESH chunk.");
+                }
+                mesh.indices[i] = idx;
+            }
+            hasMesh = true;
+        }
+        offset = chunkEnd;
+    }
+
+    if (offset != totalSize || !hasMesh || mesh.empty()) {
+        return IoResult<Document>::failure("Invalid or incomplete v1 .sforge file.");
+    }
+
+    Document doc(std::move(mesh), std::move(docName));
+    doc.markSaved();
+    return IoResult<Document>::success(std::move(doc));
+}
+
+IoResult<Document> readV2Body(const std::uint8_t* data,
+                              std::size_t totalSize,
+                              std::size_t offset,
+                              std::uint32_t chunkCount) {
+    std::string docName = "Untitled";
+    std::uint32_t activeSubToolIdx = 0;
+    std::vector<SubTool> subTools;
+
+    for (std::uint32_t c = 0; c < chunkCount; ++c) {
+        if (offset + 8 > totalSize) {
+            return IoResult<Document>::failure("Truncated v2 chunk header in .sforge file.");
+        }
+        char tag[4];
+        std::memcpy(tag, data + offset, 4);
+        offset += 4;
+
+        std::uint32_t chunkLen = 0;
+        if (!readLeU32(data, totalSize, offset, chunkLen) || offset + chunkLen > totalSize) {
+            return IoResult<Document>::failure("Invalid or truncated v2 chunk payload.");
+        }
+        const std::size_t chunkStart = offset;
+        const std::size_t chunkEnd = offset + chunkLen;
+
+        if (std::memcmp(tag, "NAME", 4) == 0) {
+            if (chunkLen > kMaxNameLength) {
+                return IoResult<Document>::failure("Document name chunk exceeds safety limit.");
+            }
+            docName.assign(reinterpret_cast<const char*>(data + chunkStart), chunkLen);
+        } else if (std::memcmp(tag, "SCNE", 4) == 0) {
+            std::size_t pOff = chunkStart;
+            std::uint32_t stCount = 0;
+            if (!readLeU32(data, chunkEnd, pOff, activeSubToolIdx) ||
+                !readLeU32(data, chunkEnd, pOff, stCount) ||
+                stCount == 0 || stCount > kMaxSubTools) {
+                return IoResult<Document>::failure("Invalid SCNE chunk in .sforge v2 file.");
+            }
+        } else if (std::memcmp(tag, "SUBT", 4) == 0) {
+            if (subTools.size() >= kMaxSubTools) {
+                return IoResult<Document>::failure("Too many subtools in .sforge v2 file.");
+            }
+            std::size_t pOff = chunkStart;
+            SubTool st;
+            std::uint8_t vis = 1;
+            std::uint32_t nameLen = 0;
+            if (!readLeU64(data, chunkEnd, pOff, st.id) ||
+                !readU8(data, chunkEnd, pOff, vis) ||
+                !readLeU32(data, chunkEnd, pOff, nameLen) ||
+                nameLen > kMaxNameLength ||
+                pOff + nameLen > chunkEnd) {
+                return IoResult<Document>::failure("Malformed SUBT header in .sforge v2 file.");
+            }
+            st.visible = (vis != 0);
+            st.name.assign(reinterpret_cast<const char*>(data + pOff), nameLen);
+            pOff += nameLen;
+
+            if (!readVec3(data, chunkEnd, pOff, st.transform.position) ||
+                !readVec3(data, chunkEnd, pOff, st.transform.rotationDegrees) ||
+                !readVec3(data, chunkEnd, pOff, st.transform.scale)) {
+                return IoResult<Document>::failure("Malformed Transform in SUBT chunk.");
+            }
+
+            std::uint32_t vCount = 0, iCount = 0;
+            if (!readLeU32(data, chunkEnd, pOff, vCount) ||
+                !readLeU32(data, chunkEnd, pOff, iCount) ||
+                vCount == 0 || iCount < 3 || (iCount % 3) != 0 ||
+                vCount > kMaxVertices || iCount > kMaxIndices) {
+                return IoResult<Document>::failure("Invalid geometry counts in SUBT chunk.");
+            }
+
+            st.mesh.vertices.resize(vCount);
+            for (std::uint32_t i = 0; i < vCount; ++i) {
+                if (!readVec3(data, chunkEnd, pOff, st.mesh.vertices[i])) {
+                    return IoResult<Document>::failure("Invalid vertex in SUBT chunk.");
+                }
+            }
+            st.mesh.indices.resize(iCount);
+            for (std::uint32_t i = 0; i < iCount; ++i) {
+                std::uint32_t idx = 0;
+                if (!readLeU32(data, chunkEnd, pOff, idx) || idx >= vCount) {
+                    return IoResult<Document>::failure("Out-of-range index in SUBT chunk.");
+                }
+                st.mesh.indices[i] = idx;
+            }
+            st.mesh.colors.resize(vCount);
+            for (std::uint32_t i = 0; i < vCount; ++i) {
+                if (!readVec3(data, chunkEnd, pOff, st.mesh.colors[i])) {
+                    return IoResult<Document>::failure("Invalid vertex color in SUBT chunk.");
+                }
+            }
+            st.mesh.masks.resize(vCount);
+            for (std::uint32_t i = 0; i < vCount; ++i) {
+                float m = 0.0f;
+                if (!readLeF32(data, chunkEnd, pOff, m) || !std::isfinite(m)) {
+                    return IoResult<Document>::failure("Invalid vertex mask in SUBT chunk.");
+                }
+                st.mesh.masks[i] = std::clamp(m, 0.0f, 1.0f);
+            }
+
+            // Layers
+            std::uint32_t layerCount = 0;
+            std::uint32_t activeLayerRaw = 0xFFFFFFFFu;
+            if (!readLeU32(data, chunkEnd, pOff, layerCount) ||
+                !readLeU32(data, chunkEnd, pOff, activeLayerRaw) ||
+                layerCount > kMaxLayersPerSubTool) {
+                return IoResult<Document>::failure("Invalid layer header in SUBT chunk.");
+            }
+            if (layerCount > 0) {
+                st.layerBaseVertices.resize(vCount);
+                for (std::uint32_t i = 0; i < vCount; ++i) {
+                    if (!readVec3(data, chunkEnd, pOff, st.layerBaseVertices[i])) {
+                        return IoResult<Document>::failure("Invalid layer base vertex in SUBT chunk.");
+                    }
+                }
+                std::uint64_t maxLayerId = 0;
+                for (std::uint32_t l = 0; l < layerCount; ++l) {
+                    SculptLayer layer;
+                    std::uint8_t lVis = 1;
+                    std::uint32_t lNameLen = 0;
+                    std::uint32_t offCount = 0;
+                    if (!readLeU64(data, chunkEnd, pOff, layer.id) ||
+                        !readU8(data, chunkEnd, pOff, lVis) ||
+                        !readLeF32(data, chunkEnd, pOff, layer.intensity) ||
+                        !std::isfinite(layer.intensity) ||
+                        !readLeU32(data, chunkEnd, pOff, lNameLen) ||
+                        lNameLen > kMaxNameLength ||
+                        pOff + lNameLen > chunkEnd) {
+                        return IoResult<Document>::failure("Malformed sculpt layer in SUBT chunk.");
+                    }
+                    layer.visible = (lVis != 0);
+                    layer.intensity = std::clamp(layer.intensity, -1.0f, 2.0f);
+                    layer.name.assign(reinterpret_cast<const char*>(data + pOff), lNameLen);
+                    pOff += lNameLen;
+
+                    if (!readLeU32(data, chunkEnd, pOff, offCount) || offCount > vCount) {
+                        return IoResult<Document>::failure("Invalid layer offset count in SUBT chunk.");
+                    }
+                    for (std::uint32_t k = 0; k < offCount; ++k) {
+                        std::uint32_t vIdx = 0;
+                        Vec3 delta{};
+                        if (!readLeU32(data, chunkEnd, pOff, vIdx) || vIdx >= vCount ||
+                            !readVec3(data, chunkEnd, pOff, delta)) {
+                            return IoResult<Document>::failure("Invalid layer offset entry in SUBT chunk.");
+                        }
+                        layer.positionOffsets[vIdx] = delta;
+                    }
+                    maxLayerId = std::max(maxLayerId, layer.id);
+                    st.layers.push_back(std::move(layer));
+                }
+                st.nextLayerId = maxLayerId + 1;
+                if (activeLayerRaw < layerCount) {
+                    st.activeLayerIndex = static_cast<std::size_t>(activeLayerRaw);
+                }
+            }
+
+            if (pOff != chunkEnd) {
+                return IoResult<Document>::failure("Trailing bytes inside SUBT chunk.");
+            }
+            subTools.push_back(std::move(st));
+        }
+        offset = chunkEnd;
+    }
+
+    if (offset != totalSize || subTools.empty()) {
+        return IoResult<Document>::failure("Incomplete or empty .sforge v2 file.");
+    }
+
+    Document doc;
+    doc.replaceSubTools(std::move(subTools), activeSubToolIdx, std::move(docName));
+    doc.markSaved();
+    return IoResult<Document>::success(std::move(doc));
 }
 
 }  // namespace
 
 IoStatus writeSforgeStream(std::ostream& out, const Document& document) {
-    const Mesh& mesh = document.mesh();
-    if (mesh.empty()) {
-        return IoStatus::failure("Cannot save an empty mesh to .sforge.");
-    }
-    if (mesh.vertices.size() > kMaxVertices || mesh.indices.size() > kMaxIndices) {
-        return IoStatus::failure("Mesh size exceeds .sforge v1 limits.");
+    if (document.subTools().empty() || document.subTools().size() > kMaxSubTools) {
+        return IoStatus::failure("Invalid subtool list for .sforge v2 save.");
     }
 
     std::vector<std::uint8_t> body;
+    std::uint32_t chunkCount = 0;
 
     // NAME chunk
-    std::vector<std::uint8_t> namePayload;
     const std::string& docName = document.name();
     if (docName.size() > kMaxNameLength) {
         return IoStatus::failure("Document name exceeds .sforge limit.");
     }
-    namePayload.assign(docName.begin(), docName.end());
+    std::vector<std::uint8_t> namePayload(docName.begin(), docName.end());
     appendChunk(body, "NAME", namePayload);
+    ++chunkCount;
 
-    // MESH chunk
-    std::vector<std::uint8_t> meshPayload;
-    meshPayload.reserve(8 + mesh.vertices.size() * 12 + mesh.indices.size() * 4);
-    appendLeU32(meshPayload, static_cast<std::uint32_t>(mesh.vertices.size()));
-    appendLeU32(meshPayload, static_cast<std::uint32_t>(mesh.indices.size()));
-    for (const Vec3& v : mesh.vertices) {
-        if (!isFinite(v)) {
-            return IoStatus::failure("Cannot save non-finite vertex coordinates to .sforge.");
+    // SCNE chunk
+    std::vector<std::uint8_t> scenePayload;
+    appendLeU32(scenePayload, static_cast<std::uint32_t>(document.activeSubToolIndex()));
+    appendLeU32(scenePayload, static_cast<std::uint32_t>(document.subTools().size()));
+    appendChunk(body, "SCNE", scenePayload);
+    ++chunkCount;
+
+    // SUBT chunks
+    for (const SubTool& st : document.subTools()) {
+        const Mesh& mesh = st.mesh;
+        if (mesh.empty() || mesh.vertices.size() > kMaxVertices || mesh.indices.size() > kMaxIndices) {
+            return IoStatus::failure("SubTool geometry exceeds .sforge v2 limits.");
         }
-        appendLeF32(meshPayload, v.x);
-        appendLeF32(meshPayload, v.y);
-        appendLeF32(meshPayload, v.z);
+        if (st.name.size() > kMaxNameLength || !st.transform.isFinite()) {
+            return IoStatus::failure("SubTool metadata/transform invalid for .sforge v2.");
+        }
+
+        std::vector<std::uint8_t> p;
+        appendLeU64(p, st.id);
+        p.push_back(st.visible ? 1u : 0u);
+        appendLeU32(p, static_cast<std::uint32_t>(st.name.size()));
+        p.insert(p.end(), st.name.begin(), st.name.end());
+
+        appendVec3(p, st.transform.position);
+        appendVec3(p, st.transform.rotationDegrees);
+        appendVec3(p, st.transform.scale);
+
+        const std::size_t vCount = mesh.vertices.size();
+        appendLeU32(p, static_cast<std::uint32_t>(vCount));
+        appendLeU32(p, static_cast<std::uint32_t>(mesh.indices.size()));
+
+        for (const Vec3& v : mesh.vertices) {
+            if (!isFinite(v)) {
+                return IoStatus::failure("Cannot save non-finite vertex to .sforge.");
+            }
+            appendVec3(p, v);
+        }
+        for (const std::uint32_t idx : mesh.indices) {
+            appendLeU32(p, idx);
+        }
+        for (std::size_t i = 0; i < vCount; ++i) {
+            const Vec3 c = (i < mesh.colors.size()) ? mesh.colors[i] : Mesh::kDefaultClayColor;
+            appendVec3(p, c);
+        }
+        for (std::size_t i = 0; i < vCount; ++i) {
+            const float m = (i < mesh.masks.size()) ? mesh.masks[i] : 0.0f;
+            appendLeF32(p, std::clamp(m, 0.0f, 1.0f));
+        }
+
+        const bool saveLayers = !st.layers.empty() && st.layerBaseVertices.size() == vCount;
+        appendLeU32(p, saveLayers ? static_cast<std::uint32_t>(st.layers.size()) : 0u);
+        appendLeU32(p, (saveLayers && st.activeLayerIndex.has_value())
+                           ? static_cast<std::uint32_t>(*st.activeLayerIndex)
+                           : 0xFFFFFFFFu);
+        if (saveLayers) {
+            for (const Vec3& bv : st.layerBaseVertices) {
+                appendVec3(p, bv);
+            }
+            for (const SculptLayer& layer : st.layers) {
+                appendLeU64(p, layer.id);
+                p.push_back(layer.visible ? 1u : 0u);
+                appendLeF32(p, layer.intensity);
+                appendLeU32(p, static_cast<std::uint32_t>(layer.name.size()));
+                p.insert(p.end(), layer.name.begin(), layer.name.end());
+                appendLeU32(p, static_cast<std::uint32_t>(layer.positionOffsets.size()));
+                for (const auto& [idx, delta] : layer.positionOffsets) {
+                    appendLeU32(p, idx);
+                    appendVec3(p, delta);
+                }
+            }
+        }
+
+        appendChunk(body, "SUBT", p);
+        ++chunkCount;
     }
-    for (const std::uint32_t idx : mesh.indices) {
-        appendLeU32(meshPayload, idx);
-    }
-    appendChunk(body, "MESH", meshPayload);
 
     const std::uint32_t checksum = crc32(body.data(), body.size());
     std::vector<std::uint8_t> header;
     header.reserve(16);
     header.insert(header.end(), kMagic.begin(), kMagic.end());
-    appendLeU32(header, kSchemaVersion);
-    appendLeU32(header, 2u);  // chunkCount
+    appendLeU32(header, kSchemaVersionV2);
+    appendLeU32(header, chunkCount);
     appendLeU32(header, checksum);
 
     out.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
@@ -138,27 +468,23 @@ IoResult<Document> readSforgeStream(std::istream& in) {
     if (totalSize < 16) {
         return IoResult<Document>::failure("Invalid or truncated .sforge file (header too short).");
     }
-
     if (std::memcmp(data, kMagic.data(), 4) != 0) {
         return IoResult<Document>::failure("Not a valid SculptForge (.sforge) project file.");
     }
 
     std::size_t offset = 4;
-    std::uint32_t version = 0;
-    std::uint32_t chunkCount = 0;
-    std::uint32_t expectedCrc = 0;
+    std::uint32_t version = 0, chunkCount = 0, expectedCrc = 0;
     if (!readLeU32(data, totalSize, offset, version) ||
         !readLeU32(data, totalSize, offset, chunkCount) ||
         !readLeU32(data, totalSize, offset, expectedCrc)) {
         return IoResult<Document>::failure("Truncated .sforge header.");
     }
 
-    if (version != kSchemaVersion) {
+    if (version != kSchemaVersionV1 && version != kSchemaVersionV2) {
         return IoResult<Document>::failure(
             "Unsupported .sforge schema version " + std::to_string(version) +
-            " (this build supports version " + std::to_string(kSchemaVersion) + ").");
+            " (this build supports versions 1 and 2).");
     }
-
     if (chunkCount == 0 || chunkCount > kMaxChunks) {
         return IoResult<Document>::failure("Invalid chunk count in .sforge file.");
     }
@@ -168,89 +494,10 @@ IoResult<Document> readSforgeStream(std::istream& in) {
         return IoResult<Document>::failure("Corrupted or truncated .sforge file (checksum mismatch).");
     }
 
-    std::string docName = "Untitled";
-    Mesh mesh;
-    bool hasMesh = false;
-
-    for (std::uint32_t c = 0; c < chunkCount; ++c) {
-        if (offset + 8 > totalSize) {
-            return IoResult<Document>::failure("Truncated chunk header in .sforge file.");
-        }
-        char tag[4];
-        std::memcpy(tag, data + offset, 4);
-        offset += 4;
-
-        std::uint32_t chunkLen = 0;
-        if (!readLeU32(data, totalSize, offset, chunkLen) || offset + chunkLen > totalSize) {
-            return IoResult<Document>::failure("Invalid or truncated chunk payload in .sforge file.");
-        }
-
-        const std::size_t chunkStart = offset;
-        const std::size_t chunkEnd = offset + chunkLen;
-
-        if (std::memcmp(tag, "NAME", 4) == 0) {
-            if (chunkLen > kMaxNameLength) {
-                return IoResult<Document>::failure("Document name chunk exceeds safety limit.");
-            }
-            docName.assign(reinterpret_cast<const char*>(data + chunkStart), chunkLen);
-        } else if (std::memcmp(tag, "MESH", 4) == 0) {
-            std::size_t pOff = chunkStart;
-            std::uint32_t vCount = 0;
-            std::uint32_t iCount = 0;
-            if (!readLeU32(data, chunkEnd, pOff, vCount) || !readLeU32(data, chunkEnd, pOff, iCount)) {
-                return IoResult<Document>::failure("Truncated MESH chunk header.");
-            }
-            if (vCount == 0 || iCount < 3 || (iCount % 3) != 0 ||
-                vCount > kMaxVertices || iCount > kMaxIndices) {
-                return IoResult<Document>::failure("Invalid vertex or index count in MESH chunk.");
-            }
-            const std::uint64_t expectedBytes =
-                8ull + static_cast<std::uint64_t>(vCount) * 12ull + static_cast<std::uint64_t>(iCount) * 4ull;
-            if (expectedBytes != chunkLen) {
-                return IoResult<Document>::failure("MESH chunk length does not match declared counts.");
-            }
-
-            mesh.vertices.resize(vCount);
-            for (std::uint32_t i = 0; i < vCount; ++i) {
-                float x = 0.0f;
-                float y = 0.0f;
-                float z = 0.0f;
-                if (!readLeF32(data, chunkEnd, pOff, x) ||
-                    !readLeF32(data, chunkEnd, pOff, y) ||
-                    !readLeF32(data, chunkEnd, pOff, z)) {
-                    return IoResult<Document>::failure("Truncated vertex data in MESH chunk.");
-                }
-                const Vec3 v{x, y, z};
-                if (!isFinite(v)) {
-                    return IoResult<Document>::failure("Non-finite vertex coordinate in .sforge MESH chunk.");
-                }
-                mesh.vertices[i] = v;
-            }
-
-            mesh.indices.resize(iCount);
-            for (std::uint32_t i = 0; i < iCount; ++i) {
-                std::uint32_t idx = 0;
-                if (!readLeU32(data, chunkEnd, pOff, idx) || idx >= vCount) {
-                    return IoResult<Document>::failure("Out-of-range triangle index in .sforge MESH chunk.");
-                }
-                mesh.indices[i] = idx;
-            }
-            hasMesh = true;
-        }
-
-        offset = chunkEnd;
+    if (version == kSchemaVersionV1) {
+        return readV1Body(data, totalSize, offset, chunkCount);
     }
-
-    if (offset != totalSize) {
-        return IoResult<Document>::failure("Unexpected trailing bytes in .sforge file.");
-    }
-    if (!hasMesh || mesh.empty()) {
-        return IoResult<Document>::failure(".sforge file does not contain a valid MESH chunk.");
-    }
-
-    Document doc(std::move(mesh), std::move(docName));
-    doc.markSaved();
-    return IoResult<Document>::success(std::move(doc));
+    return readV2Body(data, totalSize, offset, chunkCount);
 }
 
 }  // namespace sculptforge

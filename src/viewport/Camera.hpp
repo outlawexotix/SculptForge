@@ -1,20 +1,11 @@
 #pragma once
 
+#include "core/Transform.hpp"
 #include "core/Vec3.hpp"
 
-#include <array>
 #include <cstdint>
 
 namespace sculptforge {
-
-struct Mat4 {
-    // Row-major 4x4 matrix; vectors are treated as row vectors: v' = v * M.
-    std::array<float, 16> m{};
-
-    static Mat4 identity() noexcept;
-};
-
-Mat4 operator*(const Mat4& a, const Mat4& b) noexcept;
 
 struct Ray {
     Vec3 origin{};

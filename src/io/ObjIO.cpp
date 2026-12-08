@@ -89,6 +89,22 @@ IoResult<Mesh> readObj(std::istream& in) {
                     "Non-finite vertex coordinate at OBJ line " + std::to_string(lineNumber) + ".");
             }
             mesh.vertices.push_back(v);
+            // Optional ZBrush/MeshLab per-vertex RGB colors: v x y z r g b
+            float r = 0.0f, g = 0.0f, b = 0.0f;
+            if (iss >> r >> g >> b) {
+                const Vec3 c{r, g, b};
+                if (isFinite(c)) {
+                    mesh.colors.push_back(Vec3{
+                        std::clamp(c.x, 0.0f, 1.0f),
+                        std::clamp(c.y, 0.0f, 1.0f),
+                        std::clamp(c.z, 0.0f, 1.0f),
+                    });
+                } else {
+                    mesh.colors.push_back(Mesh::kDefaultClayColor);
+                }
+            } else {
+                mesh.colors.push_back(Mesh::kDefaultClayColor);
+            }
         } else if (keyword == "f") {
             std::vector<std::uint32_t> faceIndices;
             std::string token;
@@ -136,13 +152,31 @@ IoStatus writeObj(std::ostream& out, const Mesh& mesh) {
         return IoStatus::failure("Cannot export an empty mesh to OBJ.");
     }
 
+    bool hasCustomColors = false;
+    if (mesh.colors.size() == mesh.vertices.size()) {
+        for (const Vec3& c : mesh.colors) {
+            if (lengthSq(c - Mesh::kDefaultClayColor) > 1e-5f) {
+                hasCustomColors = true;
+                break;
+            }
+        }
+    }
+
     out << "# SculptForge OBJ export\n";
     out << std::fixed << std::setprecision(6);
-    for (const Vec3& v : mesh.vertices) {
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const Vec3& v = mesh.vertices[i];
         if (!isFinite(v)) {
             return IoStatus::failure("Mesh contains non-finite vertex coordinates.");
         }
-        out << "v " << v.x << ' ' << v.y << ' ' << v.z << '\n';
+        out << "v " << v.x << ' ' << v.y << ' ' << v.z;
+        if (hasCustomColors) {
+            const Vec3& c = mesh.colors[i];
+            out << ' ' << std::clamp(c.x, 0.0f, 1.0f)
+                << ' ' << std::clamp(c.y, 0.0f, 1.0f)
+                << ' ' << std::clamp(c.z, 0.0f, 1.0f);
+        }
+        out << '\n';
     }
 
     const std::size_t triCount = mesh.triangleCount();

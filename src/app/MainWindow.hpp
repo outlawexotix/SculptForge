@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/AutosaveManager.hpp"
 #include "core/Brush.hpp"
 #include "core/Document.hpp"
 
@@ -8,7 +9,12 @@
 class QAction;
 class QButtonGroup;
 class QCheckBox;
+class QComboBox;
+class QDoubleSpinBox;
 class QLabel;
+class QListWidget;
+class QListWidgetItem;
+class QPushButton;
 class QSlider;
 class QWidget;
 
@@ -32,7 +38,10 @@ private:
     void setupUi();
     void setupMenusAndToolbar();
     void setupBrushDock();
+    void setupInspectorDock();
     void applyBrushUiToViewport();
+    void refreshInspectorUi();
+    void applyTransformUiToActiveSubTool();
     void updateWindowTitleAndActions();
     void updateStatusMetrics();
     void performUndo();
@@ -43,12 +52,16 @@ private:
     bool onSaveProject();
     bool onSaveProjectAs();
     void onImportMesh();
+    void onImportSubTool();
     void onExportObj();
     void onExportStl();
+    void onExportPly();
+    void checkCrashRecoveryOnStartup();
     bool confirmDiscardChanges();
     void onRendererInitFailed(const QString& errorMessage);
 
     Document m_document;
+    AutosaveManager m_autosave;
     QString m_currentFilePath;
     BrushSettings m_brushSettings;
 
@@ -61,14 +74,38 @@ private:
     QAction* m_frameAction = nullptr;
 
     QButtonGroup* m_brushGroup = nullptr;
+    QComboBox* m_alphaCombo = nullptr;
     QSlider* m_radiusSlider = nullptr;
     QLabel* m_radiusValueLabel = nullptr;
     QSlider* m_strengthSlider = nullptr;
     QLabel* m_strengthValueLabel = nullptr;
     QCheckBox* m_mirrorXCheck = nullptr;
     QCheckBox* m_pressureCheck = nullptr;
+    QCheckBox* m_pressureRadiusCheck = nullptr;
+    QSlider* m_pressureGammaSlider = nullptr;
+    QLabel* m_pressureGammaLabel = nullptr;
+    QCheckBox* m_tiltAlphaCheck = nullptr;
+    QCheckBox* m_lazyMouseCheck = nullptr;
+    QSlider* m_lazySmoothSlider = nullptr;
+    QLabel* m_lazySmoothLabel = nullptr;
+    QComboBox* m_eraserModeCombo = nullptr;
+    QCheckBox* m_invertCheck = nullptr;
+    QPushButton* m_paintColorBtn = nullptr;
+
+    QListWidget* m_subToolList = nullptr;
+    QDoubleSpinBox* m_posSpin[3] = {nullptr, nullptr, nullptr};
+    QDoubleSpinBox* m_rotSpin[3] = {nullptr, nullptr, nullptr};
+    QDoubleSpinBox* m_scaleSpin[3] = {nullptr, nullptr, nullptr};
+    QLabel* m_subdivLabel = nullptr;
+    QPushButton* m_lowerSubdivBtn = nullptr;
+    QPushButton* m_higherSubdivBtn = nullptr;
+    QListWidget* m_layerList = nullptr;
+    QSlider* m_layerIntensitySlider = nullptr;
+    QLabel* m_layerIntensityLabel = nullptr;
+    bool m_updatingInspectorUi = false;
 
     QLabel* m_navHintLabel = nullptr;
+    QLabel* m_penTelemetryLabel = nullptr;
     QLabel* m_meshStatsLabel = nullptr;
 };
 
