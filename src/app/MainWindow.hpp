@@ -3,9 +3,11 @@
 #include "app/AutosaveManager.hpp"
 #include "core/Brush.hpp"
 #include "core/Document.hpp"
+#include "core/PoseRig.hpp"
 #include "core/SceneSettings.hpp"
 
 #include <QMainWindow>
+#include <QTimer>
 #include <vector>
 
 class QAction;
@@ -41,6 +43,8 @@ private:
     void setupMenusAndToolbar();
     void setupBrushDock();
     void setupInspectorDock();
+    void setupTimelineDock();
+    void openCommandConsole();
     void applyBrushUiToViewport();
     void applySceneLookToViewport();
     void refreshInspectorUi();
@@ -76,6 +80,10 @@ private:
     MaterialSettings m_materialSettings;
     LightingSettings m_lightingSettings;
     std::vector<CameraBookmark> m_cameraBookmarks;
+    Timeline m_timeline;
+    QTimer m_timelineTimer;
+    float m_timelineTime = 0.0f;
+    bool m_timelinePlaying = false;
 
     QWidget* m_viewportHost = nullptr;
     ViewportWindow* m_viewportWindow = nullptr;
@@ -123,6 +131,9 @@ private:
     QSlider* m_keyElevationSlider = nullptr;
     QSlider* m_keyIntensitySlider = nullptr;
     QListWidget* m_cameraBookmarkList = nullptr;
+    QSlider* m_timelineSlider = nullptr;
+    QLabel* m_timelineTimeLabel = nullptr;
+    QPushButton* m_timelinePlayBtn = nullptr;
     bool m_updatingInspectorUi = false;
 
     QLabel* m_navHintLabel = nullptr;

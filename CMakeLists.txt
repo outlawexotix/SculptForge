@@ -28,6 +28,14 @@ add_library(SculptForgeCore STATIC
     src/core/Remesh.cpp
     src/core/UvUnwrap.hpp
     src/core/UvUnwrap.cpp
+    src/core/Primitives.hpp
+    src/core/Primitives.cpp
+    src/core/FiberGen.hpp
+    src/core/FiberGen.cpp
+    src/core/PoseRig.hpp
+    src/core/PoseRig.cpp
+    src/core/CommandRegistry.hpp
+    src/core/CommandRegistry.cpp
     src/core/SculptLayer.hpp
     src/core/SubTool.hpp
     src/core/SubTool.cpp
@@ -173,6 +181,34 @@ if(BUILD_TESTING)
         target_compile_options(exchange_v3_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
     endif()
     add_test(NAME exchange_v3_tests COMMAND exchange_v3_tests)
+
+    add_executable(primitives_curve_tests tests/primitives_curve_tests.cpp)
+    target_link_libraries(primitives_curve_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(primitives_curve_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME primitives_curve_tests COMMAND primitives_curve_tests)
+
+    add_executable(fiber_tests tests/fiber_tests.cpp)
+    target_link_libraries(fiber_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(fiber_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME fiber_tests COMMAND fiber_tests)
+
+    add_executable(pose_timeline_tests tests/pose_timeline_tests.cpp)
+    target_link_libraries(pose_timeline_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(pose_timeline_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME pose_timeline_tests COMMAND pose_timeline_tests)
+
+    add_executable(command_script_tests tests/command_script_tests.cpp)
+    target_link_libraries(command_script_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(command_script_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME command_script_tests COMMAND command_script_tests)
 endif()
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)

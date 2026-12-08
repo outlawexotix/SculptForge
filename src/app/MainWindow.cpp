@@ -1,5 +1,8 @@
 #include "app/MainWindow.hpp"
+#include "core/CommandRegistry.hpp"
+#include "core/FiberGen.hpp"
 #include "core/MeshPicker.hpp"
+#include "core/Primitives.hpp"
 #include "core/UvUnwrap.hpp"
 #include "io/FbxAsciiIO.hpp"
 #include "io/ObjIO.hpp"
@@ -17,6 +20,7 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDialog>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -25,11 +29,13 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImage>
+#include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollArea>
@@ -67,6 +73,7 @@ MainWindow::MainWindow(QWidget* parent)
     setupMenusAndToolbar();
     setupBrushDock();
     setupInspectorDock();
+    setupTimelineDock();
     applyBrushUiToViewport();
     applySceneLookToViewport();
     refreshInspectorUi();
@@ -220,7 +227,8 @@ void MainWindow::setupMenusAndToolbar() {
     connect(m_redoAction, &QAction::triggered, this, &MainWindow::performRedo);
 
     QMenu* viewMenu = menuBar()->addMenu(tr("&View"));
-    m_frameAction = viewMenu->addAction(tr("&Frame Mesh"));
+    QAction* frameAction = viewMenu->addAction(tr("&Frame Mesh"));
+    m_frameAction = frameAction;
     m_frameAction->setShortcut(QKeySequence(Qt::Key_F));
     m_frameAction->setShortcutContext(Qt::ApplicationShortcut);
     connect(m_frameAction, &QAction::triggered, this, [this]() {
@@ -228,6 +236,12 @@ void MainWindow::setupMenusAndToolbar() {
             m_viewportWindow->frameMesh();
         }
     });
+
+    QMenu* toolsMenu = menuBar()->addMenu(tr("&Tools"));
+    QAction* consoleAction = toolsMenu->addAction(tr("&Command Console..."));
+    consoleAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_K));
+    consoleAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(consoleAction, &QAction::triggered, this, &MainWindow::openCommandConsole);
 
     auto* toolbar = addToolBar(tr("Workspace"));
     toolbar->setMovable(false);
@@ -1139,8 +1153,225 @@ void MainWindow::setupInspectorDock() {
     lookScroll->setWidget(lookPanel);
     tabs->addTab(lookScroll, tr("Look"));
 
+    // Tab 3: Create (Primitives, Curve Tube, Fibers, Pose, Render Presets)
+    auto* createScroll = new QScrollArea(tabs);
+    createScroll->setWidgetResizable(true);
+    createScroll->setFrameShape(QFrame::NoFrame);
+    createScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+    auto* createPanel = new QWidget(createScroll);
+    createPanel->setObjectName(QStringLiteral("InspectorPanel"));
+    auto* createRoot = new QVBoxLayout(createPanel);
+    createRoot->setContentsMargins(14, 12, 14, 14);
+    createRoot->setSpacing(10);
+
+    auto* primLabel = new QLabel(tr("Primitives & Curves"), createPanel);
+    primLabel->setObjectName(QStringLiteral("SectionLabel"));
+    createRoot->addWidget(primLabel);
+
+    auto* primGrid = new QGridLayout();
+    primGrid->setSpacing(6);
+    auto addPrimBtn = [&](const QString& label, int row, int col, auto maker) {
+        auto* btn = new QPushButton(label, createPanel);
+        connect(btn, &QPushButton::clicked, this, [this, label, maker]() {
+            m_document.addSubTool(maker(), label.toStdString(), true);
+            if (m_viewportWindow) m_viewportWindow->syncDocument();
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+        });
+        primGrid->addWidget(btn, row, col);
+    };
+    addPrimBtn(tr("Box"), 0, 0, []() { return makeBox(); });
+    addPrimBtn(tr("Cylinder"), 0, 1, []() { return makeCylinder(); });
+    addPrimBtn(tr("Torus"), 1, 0, []() { return makeTorus(); });
+    addPrimBtn(tr("Cone"), 1, 1, []() { return makeCone(); });
+    addPrimBtn(tr("Capsule"), 2, 0, []() { return makeCapsule(); });
+    addPrimBtn(tr("Curve Tube"), 2, 1, []() {
+        const std::vector<Vec3> pts{
+            {-1.1f, -0.3f, 0.0f}, {-0.4f, 0.6f, 0.25f}, {0.4f, 0.7f, -0.25f}, {1.1f, 0.0f, 0.0f}};
+        return makeCurveTube(pts, 0.22f, 0.07f, 16, 8);
+    });
+    createRoot->addLayout(primGrid);
+
+    auto* fiberLabel = new QLabel(tr("Fibers & Pose"), createPanel);
+    fiberLabel->setObjectName(QStringLiteral("SectionLabel"));
+    createRoot->addWidget(fiberLabel);
+
+    auto* fiberBtn = new QPushButton(tr("Generate Fibers SubTool"), createPanel);
+    connect(fiberBtn, &QPushButton::clicked, this, [this]() {
+        FiberSettings fs;
+        Mesh fibers = generateFibers(m_document.mesh(), fs);
+        if (fibers.empty()) {
+            QMessageBox::information(this, tr("Fibers"), tr("No unmasked surface available for fibers."));
+            return;
+        }
+        m_document.addSubTool(std::move(fibers), "Fibers", true);
+        if (m_viewportWindow) m_viewportWindow->syncDocument();
+        refreshInspectorUi();
+        updateWindowTitleAndActions();
+        updateStatusMetrics();
+    });
+    createRoot->addWidget(fiberBtn);
+
+    auto* poseBtn = new QPushButton(tr("Pose Rotate Unmasked..."), createPanel);
+    connect(poseBtn, &QPushButton::clicked, this, [this]() {
+        bool ok = false;
+        const double deg = QInputDialog::getDouble(
+            this, tr("Transpose Pose Rotate (Y)"), tr("Angle (degrees):"), 20.0, -180.0, 180.0, 1, &ok);
+        if (ok && poseRotateUnmasked(m_document, m_document.mesh().bounds.center(), Vec3{0.0f, 1.0f, 0.0f}, static_cast<float>(deg), true)) {
+            if (m_viewportWindow) m_viewportWindow->syncDocument();
+            updateWindowTitleAndActions();
+        }
+    });
+    createRoot->addWidget(poseBtn);
+
+    auto* presetLabel = new QLabel(tr("Render Presets"), createPanel);
+    presetLabel->setObjectName(QStringLiteral("SectionLabel"));
+    createRoot->addWidget(presetLabel);
+
+    auto* presetCombo = new QComboBox(createPanel);
+    const auto presets = builtInRenderPresets();
+    for (const auto& rp : presets) {
+        presetCombo->addItem(QString::fromStdString(rp.name));
+    }
+    connect(presetCombo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
+        const auto all = builtInRenderPresets();
+        if (idx >= 0 && static_cast<std::size_t>(idx) < all.size()) {
+            m_materialSettings = all[static_cast<std::size_t>(idx)].material;
+            m_lightingSettings = all[static_cast<std::size_t>(idx)].lighting;
+            applySceneLookToViewport();
+        }
+    });
+    createRoot->addWidget(presetCombo);
+
+    auto* cmdBtn = new QPushButton(tr("Command Console (Ctrl+K)"), createPanel);
+    connect(cmdBtn, &QPushButton::clicked, this, &MainWindow::openCommandConsole);
+    createRoot->addWidget(cmdBtn);
+
+    createRoot->addStretch(1);
+    createScroll->setWidget(createPanel);
+    tabs->addTab(createScroll, tr("Create"));
+
     dock->setWidget(tabs);
     addDockWidget(Qt::RightDockWidgetArea, dock);
+}
+
+void MainWindow::setupTimelineDock() {
+    auto* dock = new QDockWidget(tr("Timeline"), this);
+    dock->setAllowedAreas(Qt::BottomDockWidgetArea);
+    dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+
+    auto* bar = new QWidget(dock);
+    bar->setObjectName(QStringLiteral("InspectorPanel"));
+    auto* row = new QHBoxLayout(bar);
+    row->setContentsMargins(12, 6, 12, 6);
+    row->setSpacing(8);
+
+    m_timelinePlayBtn = new QPushButton(tr("Play"), bar);
+    m_timelinePlayBtn->setFixedWidth(64);
+    auto* keyBtn = new QPushButton(tr("Set Key"), bar);
+    auto* clearBtn = new QPushButton(tr("Clear"), bar);
+
+    m_timelineSlider = new QSlider(Qt::Horizontal, bar);
+    m_timelineSlider->setRange(0, static_cast<int>(m_timeline.duration() * 100.0f));
+    m_timelineTimeLabel = new QLabel(QStringLiteral("0.00s"), bar);
+    m_timelineTimeLabel->setObjectName(QStringLiteral("ValueReadout"));
+    m_timelineTimeLabel->setFixedWidth(48);
+
+    row->addWidget(m_timelinePlayBtn);
+    row->addWidget(keyBtn);
+    row->addWidget(clearBtn);
+    row->addWidget(m_timelineSlider, 1);
+    row->addWidget(m_timelineTimeLabel);
+
+    connect(m_timelineSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_timelineTime = static_cast<float>(val) / 100.0f;
+        if (m_timelineTimeLabel) {
+            m_timelineTimeLabel->setText(QStringLiteral("%1s").arg(m_timelineTime, 0, 'f', 2));
+        }
+        if (m_timeline.applyAtTime(m_document, m_timelineTime)) {
+            if (m_viewportWindow) m_viewportWindow->syncDocument();
+            refreshInspectorUi();
+        }
+    });
+
+    connect(keyBtn, &QPushButton::clicked, this, [this]() {
+        const auto& st = m_document.activeSubTool();
+        m_timeline.setKeyframe(m_timelineTime, st.id, st.transform);
+        statusBar()->showMessage(
+            tr("Keyframed %1 at %2s").arg(QString::fromStdString(st.name)).arg(m_timelineTime, 0, 'f', 2), 2500);
+    });
+
+    connect(clearBtn, &QPushButton::clicked, this, [this]() {
+        m_timeline.clear();
+        statusBar()->showMessage(tr("Cleared timeline keyframes"), 2500);
+    });
+
+    m_timelineTimer.setInterval(33);
+    connect(&m_timelineTimer, &QTimer::timeout, this, [this]() {
+        if (!m_timelinePlaying || !m_timelineSlider) return;
+        int next = m_timelineSlider->value() + 3;
+        if (next > m_timelineSlider->maximum()) next = 0;
+        m_timelineSlider->setValue(next);
+    });
+
+    connect(m_timelinePlayBtn, &QPushButton::clicked, this, [this]() {
+        m_timelinePlaying = !m_timelinePlaying;
+        m_timelinePlayBtn->setText(m_timelinePlaying ? tr("Pause") : tr("Play"));
+        if (m_timelinePlaying) m_timelineTimer.start();
+        else m_timelineTimer.stop();
+    });
+
+    dock->setWidget(bar);
+    addDockWidget(Qt::BottomDockWidgetArea, dock);
+}
+
+void MainWindow::openCommandConsole() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("SculptForge Command Console"));
+    dlg.resize(560, 380);
+
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* input = new QPlainTextEdit(&dlg);
+    input->setPlaceholderText(tr("Enter commands (one per line), e.g.:\nadd_primitive torus\nset_preset metal\nhelp"));
+    auto* output = new QPlainTextEdit(&dlg);
+    output->setReadOnly(true);
+
+    auto* btnRow = new QHBoxLayout();
+    auto* helpBtn = new QPushButton(tr("Help"), &dlg);
+    auto* runBtn = new QPushButton(tr("Run Script"), &dlg);
+    auto* closeBtn = new QPushButton(tr("Close"), &dlg);
+    btnRow->addWidget(helpBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(runBtn);
+    btnRow->addWidget(closeBtn);
+
+    layout->addWidget(input, 2);
+    layout->addWidget(output, 2);
+    layout->addLayout(btnRow);
+
+    connect(helpBtn, &QPushButton::clicked, &dlg, [this, output]() {
+        CommandEngine engine(m_document, m_materialSettings, m_lightingSettings);
+        output->setPlainText(QString::fromStdString(engine.helpText()));
+    });
+    connect(runBtn, &QPushButton::clicked, &dlg, [this, input, output]() {
+        CommandEngine engine(m_document, m_materialSettings, m_lightingSettings);
+        const CommandResult res = engine.executeScript(input->toPlainText().toStdString());
+        output->setPlainText(QString::fromStdString(res.message.empty() ? (res.ok ? "OK" : "Error") : res.message));
+        if (res.sceneChanged && m_viewportWindow) {
+            m_viewportWindow->syncDocument();
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+        }
+        if (res.lookChanged) {
+            applySceneLookToViewport();
+        }
+    });
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    dlg.exec();
 }
 
 void MainWindow::applySceneLookToViewport() {

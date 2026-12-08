@@ -2,14 +2,15 @@
 
 SculptForge is an original, standalone Windows desktop 3D sculpting and digital modeling application built with C++20, Qt 6, and DirectX 12.
 
-## Features (Phase 1 – Phase 3)
+## Features (Phase 1 – Phase 4)
 
 - **Multi-SubTool Scene & Transforms:** Add, duplicate, delete, toggle visibility, and numerically transform multiple subtools in one scene.
 - **Brush Families & Alphas:** `Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, and `Paint` (polypaint) with radial/square/noise/custom-image alpha projection, Mirror-X symmetry, and invert stroke.
 - **Stylus & Pen Tools:** Separate **Pressure → Strength** and **Pressure → Radius** mapping, **Pen Curve (Gamma)** slider, **Tilt → Alpha angle** rotation, **Eraser end** detection (`Invert Brush` or `Smooth`), stylus barrel-button navigation, **LazyMouse** stroke stabilizer (`L`), and live pen pressure/tilt telemetry in the status bar.
 - **Masking & Polypaint:** Per-vertex masking (`Ctrl`-drag quick mask, `Clear`/`Invert`/`Blur`) and RGB vertex color painting rendered in DirectX 12.
 - **Topology & Production:** Watertight Loop **Subdivision Levels** with coarse-to-fine detail propagation, Surface Nets **Voxel Remeshing**, curvature-weighted **Decimation**, non-destructive **Sculpt Layers**, automatic **Box-Atlas UV Unwrapping**, and **Polypaint → PNG Texture Baking** with edge dilation.
-- **Materials, Lighting, Cameras & Still Rendering:** PBR-inspired material presets (`Sculptor Clay`, `Matte Wax`, `Brushed Metal`, `Ceramic Gloss`, `Chalk`) with Roughness/Metallic sliders, adjustable Key Light azimuth/elevation/intensity, camera snap views & bookmarks, and offscreen D3D12 still-image rendering up to 4K (`Ctrl+R`).
+- **Materials, Lighting, Cameras & Still Rendering:** PBR-inspired material presets (`Sculptor Clay`, `Matte Wax`, `Brushed Metal`, `Ceramic Gloss`, `Chalk`) with Roughness/Metallic sliders, studio **Render Presets**, adjustable Key Light azimuth/elevation/intensity, camera snap views & bookmarks, and offscreen D3D12 still-image rendering up to 4K (`Ctrl+R`).
+- **Advanced Creation Systems (Phase 4):** Procedural primitives (`Box`, `Cylinder`, `Torus`, `Cone`, `Capsule`), parallel-transport **Curve Tube** sweeping, **IMM** surface stamping, seeded **Fiber / Hair** generator, mask-respecting **Transpose Pose** rotation, **Keyframe Timeline** animation dock, and a documented **Command / Script Console** (`Ctrl+K`).
 - **Interchange & Crash-Safe Persistence:** OBJ (with optional vertex colors & `vt` UVs), ASCII/binary STL, ASCII/binary PLY (with RGB vertex colors), OpenUSD ASCII (`.usda`), FBX 7.4 ASCII (`.fbx`), chunk-framed `.sforge` v2 with lossless v1 → v2 migration, atomic `QSaveFile` saves, and automatic crash recovery snapshots.
 
 ## Prerequisites (Windows x64)
@@ -49,6 +50,7 @@ This stages a standalone portable folder at `out/package/SculptForge/` containin
 - **`X` / `L`:** Toggle Mirror X symmetry / LazyMouse stabilizer
 - **`F`:** Frame scene
 - **`Ctrl+R`:** Render still image (HD / Full HD / QHD / 4K PNG/JPG)
+- **`Ctrl+K`:** Open Command / Script Console
 - **`Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`):** Undo / Redo
 - **`Ctrl+N` / `Ctrl+O` / `Ctrl+S`:** New Sphere / Open `.sforge` / Save `.sforge`
 
@@ -58,4 +60,5 @@ This stages a standalone portable folder at `out/package/SculptForge/` containin
 - [Phase 1 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-1.md)
 - [Phase 2 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-2.md)
 - [Phase 3 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-3.md)
+- [Phase 4 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-4.md)
 - [Reference Material](docs/reference-material.md)
