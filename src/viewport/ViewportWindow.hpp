@@ -26,6 +26,11 @@ public:
     void setDocument(Document* document);
     void syncDocument();
     void frameMesh();
+    void setSceneLook(const MaterialSettings& material, const LightingSettings& lighting);
+    bool renderStillImage(std::uint32_t width,
+                          std::uint32_t height,
+                          std::vector<std::uint8_t>& outRgba,
+                          std::string& errorOut);
     void shutdownRenderer();
 
     void setBrushSettings(const BrushSettings& settings) noexcept { m_brushSettings = settings; }

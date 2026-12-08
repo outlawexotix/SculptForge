@@ -15,6 +15,7 @@ include(CTest)
 add_library(SculptForgeCore STATIC
     src/core/Vec3.hpp
     src/core/Transform.hpp
+    src/core/SceneSettings.hpp
     src/core/Mesh.hpp
     src/core/Mesh.cpp
     src/core/MeshTopology.hpp
@@ -23,6 +24,10 @@ add_library(SculptForgeCore STATIC
     src/core/MeshPicker.cpp
     src/core/Subdivision.hpp
     src/core/Subdivision.cpp
+    src/core/Remesh.hpp
+    src/core/Remesh.cpp
+    src/core/UvUnwrap.hpp
+    src/core/UvUnwrap.cpp
     src/core/SculptLayer.hpp
     src/core/SubTool.hpp
     src/core/SubTool.cpp
@@ -58,6 +63,10 @@ add_library(SculptForgeIO STATIC
     src/io/StlIO.cpp
     src/io/PlyIO.hpp
     src/io/PlyIO.cpp
+    src/io/UsdIO.hpp
+    src/io/UsdIO.cpp
+    src/io/FbxAsciiIO.hpp
+    src/io/FbxAsciiIO.cpp
     src/io/SforgeProjectIO.hpp
     src/io/SforgeProjectIO.cpp
 )
@@ -136,6 +145,34 @@ if(BUILD_TESTING)
         target_compile_options(io_v2_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
     endif()
     add_test(NAME io_v2_tests COMMAND io_v2_tests)
+
+    add_executable(remesh_tests tests/remesh_tests.cpp)
+    target_link_libraries(remesh_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(remesh_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME remesh_tests COMMAND remesh_tests)
+
+    add_executable(uv_bake_tests tests/uv_bake_tests.cpp)
+    target_link_libraries(uv_bake_tests PRIVATE SculptForgeIO)
+    if(MSVC)
+        target_compile_options(uv_bake_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME uv_bake_tests COMMAND uv_bake_tests)
+
+    add_executable(scene_settings_tests tests/scene_settings_tests.cpp)
+    target_link_libraries(scene_settings_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(scene_settings_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME scene_settings_tests COMMAND scene_settings_tests)
+
+    add_executable(exchange_v3_tests tests/exchange_v3_tests.cpp)
+    target_link_libraries(exchange_v3_tests PRIVATE SculptForgeIO)
+    if(MSVC)
+        target_compile_options(exchange_v3_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME exchange_v3_tests COMMAND exchange_v3_tests)
 endif()
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)

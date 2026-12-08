@@ -33,8 +33,14 @@ public:
                     std::uint32_t height,
                     std::string& errorOut) override;
     void resize(std::uint32_t width, std::uint32_t height) override;
+    void setSceneLook(const MaterialSettings& material, const LightingSettings& lighting) override;
     bool syncScene(std::span<const RenderSubTool> subTools) override;
     bool render(const Camera& camera) override;
+    bool renderToRgba8(const Camera& camera,
+                       std::uint32_t width,
+                       std::uint32_t height,
+                       std::vector<std::uint8_t>& outRgba,
+                       std::string& errorOut) override;
     void shutdown() override;
 
 private:
@@ -59,7 +65,9 @@ private:
         std::array<float, 4> cameraPos{};
         std::array<float, 4> keyLightDir{};
         std::array<float, 4> baseColor{};
-        std::array<float, 20> padding{};
+        std::array<float, 4> materialParams{};
+        std::array<float, 4> lightParams{};
+        std::array<float, 12> padding{};
     };
     static_assert(sizeof(FrameConstants) == 256);
 
@@ -88,10 +96,18 @@ private:
     bool uploadGpuSubTool(GpuSubTool& dst, const Mesh& mesh);
     bool updateGpuSubToolVertices(GpuSubTool& dst, const Mesh& mesh);
     void releaseGpuSubTool(GpuSubTool& dst);
+    void recordSceneDraws(const Camera& camera,
+                          std::uint32_t width,
+                          std::uint32_t height,
+                          D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle,
+                          D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle,
+                          std::uint32_t frameSlotBase);
     void waitForGpu();
     void releaseRenderTargets();
 
     bool m_initialized = false;
+    MaterialSettings m_material{};
+    LightingSettings m_lighting{};
     std::uint32_t m_width = 1;
     std::uint32_t m_height = 1;
     std::uint32_t m_frameIndex = 0;

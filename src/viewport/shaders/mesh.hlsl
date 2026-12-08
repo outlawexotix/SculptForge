@@ -4,6 +4,8 @@ cbuffer FrameConstants : register(b0) {
     float4 cameraPos;
     float4 keyLightDir;
     float4 baseColor;
+    float4 materialParams;  // x=roughness, y=metallic, z=specStrength, w=wrapDiffuse
+    float4 lightParams;     // x=keyInt, y=fillInt, z=rimInt, w=ambientInt
 };
 
 struct MeshVSInput {
@@ -38,32 +40,45 @@ float4 PSMesh(MeshVSOutput input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
         n = -n;
     }
 
+    float roughness = saturate(materialParams.x);
+    float metallic = saturate(materialParams.y);
+    float specStrength = materialParams.z;
+    float wrap = saturate(materialParams.w);
+
+    float keyInt = lightParams.x;
+    float fillInt = lightParams.y;
+    float rimInt = lightParams.z;
+    float ambInt = lightParams.w;
+
     float3 v = normalize(cameraPos.xyz - input.worldPos);
     float3 keyDir = normalize(keyLightDir.xyz);
     float3 fillDir = normalize(float3(-0.65f, 0.35f, -0.55f));
     float3 rimDir = normalize(float3(0.0f, 0.55f, -0.85f));
 
     float keyNdotL = saturate(dot(n, keyDir));
-    float keyWrap = saturate((dot(n, keyDir) + 0.25f) / 1.25f);
-    float fillNdotL = saturate(dot(n, fillDir)) * 0.28f;
+    float keyWrap = saturate((dot(n, keyDir) + wrap) / (1.0f + wrap));
+    float fillNdotL = saturate(dot(n, fillDir)) * fillInt;
 
     float3 halfVec = normalize(keyDir + v);
-    float spec = pow(saturate(dot(n, halfVec)), 36.0f) * 0.22f * keyNdotL;
+    float shininess = lerp(128.0f, 8.0f, roughness * roughness);
+    float spec = pow(saturate(dot(n, halfVec)), shininess) * specStrength * keyNdotL * keyInt;
 
-    float fresnel = pow(1.0f - saturate(dot(n, v)), 3.2f);
-    float rim = fresnel * saturate(dot(n, rimDir) * 0.5f + 0.5f) * 0.26f;
+    float fresnel = pow(1.0f - saturate(dot(n, v)), lerp(3.4f, 2.0f, metallic));
+    float rim = fresnel * saturate(dot(n, rimDir) * 0.5f + 0.5f) * rimInt;
 
     float hemi = n.y * 0.5f + 0.5f;
-    float3 ambient = lerp(float3(0.11f, 0.12f, 0.14f), float3(0.22f, 0.23f, 0.25f), hemi);
+    float3 ambient = lerp(float3(0.11f, 0.12f, 0.14f), float3(0.22f, 0.23f, 0.25f), hemi) * ambInt;
 
-    // Per-vertex polypaint modulated by active/inactive tint, then darkened by mask.
     float3 albedo = input.vertexColor * baseColor.rgb;
     float m = saturate(input.mask);
     albedo = lerp(albedo, albedo * 0.28f + float3(0.05f, 0.06f, 0.08f), m);
 
-    float3 color = albedo * (ambient + keyWrap * 0.78f + fillNdotL * float3(0.75f, 0.84f, 0.96f))
-                 + float3(1.0f, 0.97f, 0.93f) * spec * (1.0f - 0.6f * m)
-                 + float3(0.68f, 0.78f, 0.92f) * rim;
+    float3 diffuseBase = albedo * (1.0f - 0.65f * metallic);
+    float3 specTint = lerp(float3(1.0f, 0.97f, 0.93f), albedo, metallic);
+
+    float3 color = diffuseBase * (ambient + keyWrap * keyInt + fillNdotL * float3(0.75f, 0.84f, 0.96f))
+                 + specTint * spec * (1.0f - 0.6f * m)
+                 + lerp(float3(0.68f, 0.78f, 0.92f), albedo, metallic * 0.6f) * rim;
 
     color = color / (color + 0.45f) * 1.38f;
     return float4(saturate(color), 1.0f);

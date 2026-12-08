@@ -62,6 +62,29 @@ void Camera::frameBounds(const Aabb& bounds) noexcept {
     m_distance = std::clamp((radius / std::sin(fovRad * 0.5f)) * 1.15f, 0.25f, 200.0f);
 }
 
+void Camera::setOrientation(float yawRadians, float pitchRadians) noexcept {
+    if (std::isfinite(yawRadians)) {
+        m_yaw = yawRadians;
+    }
+    if (std::isfinite(pitchRadians)) {
+        m_pitch = std::clamp(pitchRadians, -kMaxPitch, kMaxPitch);
+    }
+}
+
+void Camera::applyBookmark(const CameraBookmark& bookmark) noexcept {
+    if (isFinite(bookmark.target)) {
+        m_target = bookmark.target;
+    }
+    setOrientation(bookmark.yaw, bookmark.pitch);
+    if (std::isfinite(bookmark.distance)) {
+        m_distance = std::clamp(bookmark.distance, 0.15f, 200.0f);
+    }
+}
+
+CameraBookmark Camera::toBookmark(std::string name) const {
+    return CameraBookmark{std::move(name), m_target, m_yaw, m_pitch, m_distance};
+}
+
 Vec3 Camera::position() const noexcept {
     const float cosPitch = std::cos(m_pitch);
     const Vec3 offset{

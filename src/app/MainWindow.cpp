@@ -1,9 +1,12 @@
 #include "app/MainWindow.hpp"
 #include "core/MeshPicker.hpp"
+#include "core/UvUnwrap.hpp"
+#include "io/FbxAsciiIO.hpp"
 #include "io/ObjIO.hpp"
 #include "io/PlyIO.hpp"
 #include "io/SforgeProjectIO.hpp"
 #include "io/StlIO.hpp"
+#include "io/UsdIO.hpp"
 #include "viewport/D3D12Renderer.hpp"
 #include "viewport/ViewportWindow.hpp"
 
@@ -33,8 +36,10 @@
 #include <QShortcut>
 #include <QSlider>
 #include <QStatusBar>
+#include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
+#include <QInputDialog>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -63,6 +68,7 @@ MainWindow::MainWindow(QWidget* parent)
     setupBrushDock();
     setupInspectorDock();
     applyBrushUiToViewport();
+    applySceneLookToViewport();
     refreshInspectorUi();
     updateWindowTitleAndActions();
     updateStatusMetrics();
@@ -171,6 +177,30 @@ void MainWindow::setupMenusAndToolbar() {
 
     QAction* exportPlyAction = fileMenu->addAction(tr("Export &PLY (Binary)..."));
     connect(exportPlyAction, &QAction::triggered, this, &MainWindow::onExportPly);
+
+    fileMenu->addSeparator();
+
+    QAction* importUsdaAction = fileMenu->addAction(tr("Import OpenUSD (.usda)..."));
+    connect(importUsdaAction, &QAction::triggered, this, &MainWindow::onImportUsda);
+
+    QAction* exportUsdaAction = fileMenu->addAction(tr("Export OpenUSD (.usda)..."));
+    connect(exportUsdaAction, &QAction::triggered, this, &MainWindow::onExportUsda);
+
+    QAction* importFbxAction = fileMenu->addAction(tr("Import FBX ASCII (.fbx)..."));
+    connect(importFbxAction, &QAction::triggered, this, &MainWindow::onImportFbx);
+
+    QAction* exportFbxAction = fileMenu->addAction(tr("Export FBX ASCII (.fbx)..."));
+    connect(exportFbxAction, &QAction::triggered, this, &MainWindow::onExportFbx);
+
+    fileMenu->addSeparator();
+
+    QAction* bakeTexAction = fileMenu->addAction(tr("Bake Polypaint to PNG..."));
+    connect(bakeTexAction, &QAction::triggered, this, &MainWindow::onBakePolypaintTexture);
+
+    QAction* renderStillAction = fileMenu->addAction(tr("Render Still Image..."));
+    renderStillAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
+    renderStillAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(renderStillAction, &QAction::triggered, this, &MainWindow::onRenderStillImage);
 
     fileMenu->addSeparator();
 
@@ -575,13 +605,21 @@ void MainWindow::setupBrushDock() {
 }
 
 void MainWindow::setupInspectorDock() {
-    auto* dock = new QDockWidget(tr("Scene"), this);
+    auto* dock = new QDockWidget(tr("Inspector"), this);
     dock->setAllowedAreas(Qt::RightDockWidgetArea | Qt::LeftDockWidgetArea);
     dock->setFeatures(QDockWidget::DockWidgetMovable);
 
-    auto* panel = new QWidget(dock);
+    auto* tabs = new QTabWidget(dock);
+    tabs->setFixedWidth(264);
+
+    // Tab 1: Scene (SubTools, Transform, Geometry, Layers)
+    auto* sceneScroll = new QScrollArea(tabs);
+    sceneScroll->setWidgetResizable(true);
+    sceneScroll->setFrameShape(QFrame::NoFrame);
+    sceneScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+    auto* panel = new QWidget(sceneScroll);
     panel->setObjectName(QStringLiteral("InspectorPanel"));
-    panel->setFixedWidth(256);
 
     auto* root = new QVBoxLayout(panel);
     root->setContentsMargins(14, 12, 14, 14);
@@ -778,6 +816,55 @@ void MainWindow::setupInspectorDock() {
         }
     });
 
+    // Topology / Remesh / Decimate / UV row
+    auto* topoRow = new QHBoxLayout();
+    topoRow->setSpacing(6);
+    auto* remeshBtn = new QPushButton(tr("Remesh"), panel);
+    auto* decimateBtn = new QPushButton(tr("Decimate"), panel);
+    auto* unwrapBtn = new QPushButton(tr("UVs"), panel);
+    topoRow->addWidget(remeshBtn);
+    topoRow->addWidget(decimateBtn);
+    topoRow->addWidget(unwrapBtn);
+    root->addLayout(topoRow);
+
+    connect(remeshBtn, &QPushButton::clicked, this, [this]() {
+        bool ok = false;
+        const int res = QInputDialog::getInt(
+            this, tr("Voxel Remesh"), tr("Voxel grid resolution (16-96):"), 40, 16, 96, 4, &ok);
+        if (ok && m_document.remeshActiveSubTool(static_cast<std::uint32_t>(res), true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+        }
+    });
+    connect(decimateBtn, &QPushButton::clicked, this, [this]() {
+        bool ok = false;
+        const int pct = QInputDialog::getInt(
+            this, tr("Decimate Mesh"), tr("Target polygon percentage (10-90%):"), 50, 10, 90, 5, &ok);
+        if (ok && m_document.decimateActiveSubTool(static_cast<float>(pct) / 100.0f, true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+        }
+    });
+    connect(unwrapBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.unwrapActiveSubToolUvs(true)) {
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+            statusBar()->showMessage(tr("Generated box-atlas UVs"), 3000);
+        }
+    });
+
     // Sculpt Layers section
     auto* layersHeader = new QHBoxLayout();
     auto* layersLabel = new QLabel(tr("Layers"), panel);
@@ -876,8 +963,196 @@ void MainWindow::setupInspectorDock() {
     });
 
     root->addStretch(1);
-    dock->setWidget(panel);
+    sceneScroll->setWidget(panel);
+    tabs->addTab(sceneScroll, tr("Scene"));
+
+    // Tab 2: Look (Material, Lighting, Camera Presets & Bookmarks, Still Render)
+    auto* lookScroll = new QScrollArea(tabs);
+    lookScroll->setWidgetResizable(true);
+    lookScroll->setFrameShape(QFrame::NoFrame);
+    lookScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+    auto* lookPanel = new QWidget(lookScroll);
+    lookPanel->setObjectName(QStringLiteral("InspectorPanel"));
+    auto* lookRoot = new QVBoxLayout(lookPanel);
+    lookRoot->setContentsMargins(14, 12, 14, 14);
+    lookRoot->setSpacing(10);
+
+    auto* matLabel = new QLabel(tr("Material"), lookPanel);
+    matLabel->setObjectName(QStringLiteral("SectionLabel"));
+    lookRoot->addWidget(matLabel);
+
+    m_materialPresetCombo = new QComboBox(lookPanel);
+    m_materialPresetCombo->addItem(tr("Sculptor Clay"), static_cast<int>(MaterialPreset::SculptorClay));
+    m_materialPresetCombo->addItem(tr("Matte Wax"), static_cast<int>(MaterialPreset::MatteWax));
+    m_materialPresetCombo->addItem(tr("Brushed Metal"), static_cast<int>(MaterialPreset::BrushedMetal));
+    m_materialPresetCombo->addItem(tr("Ceramic Gloss"), static_cast<int>(MaterialPreset::CeramicGloss));
+    m_materialPresetCombo->addItem(tr("Chalk"), static_cast<int>(MaterialPreset::Chalk));
+    connect(m_materialPresetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        const auto preset = static_cast<MaterialPreset>(m_materialPresetCombo->itemData(idx).toInt());
+        m_materialSettings = MaterialSettings::fromPreset(preset);
+        m_updatingInspectorUi = true;
+        if (m_roughnessSlider) {
+            m_roughnessSlider->setValue(static_cast<int>(std::lround(m_materialSettings.roughness * 100.0f)));
+        }
+        if (m_metallicSlider) {
+            m_metallicSlider->setValue(static_cast<int>(std::lround(m_materialSettings.metallic * 100.0f)));
+        }
+        m_updatingInspectorUi = false;
+        applySceneLookToViewport();
+    });
+    lookRoot->addWidget(m_materialPresetCombo);
+
+    auto* roughHeader = new QHBoxLayout();
+    auto* roughLbl = new QLabel(tr("Roughness"), lookPanel);
+    roughLbl->setObjectName(QStringLiteral("SectionLabel"));
+    m_roughnessLabel = new QLabel(lookPanel);
+    m_roughnessLabel->setObjectName(QStringLiteral("ValueReadout"));
+    roughHeader->addWidget(roughLbl);
+    roughHeader->addStretch(1);
+    roughHeader->addWidget(m_roughnessLabel);
+    lookRoot->addLayout(roughHeader);
+
+    m_roughnessSlider = new QSlider(Qt::Horizontal, lookPanel);
+    m_roughnessSlider->setRange(5, 100);
+    m_roughnessSlider->setValue(static_cast<int>(std::lround(m_materialSettings.roughness * 100.0f)));
+    connect(m_roughnessSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_updatingInspectorUi) return;
+        m_materialSettings.roughness = static_cast<float>(val) / 100.0f;
+        applySceneLookToViewport();
+    });
+    lookRoot->addWidget(m_roughnessSlider);
+
+    auto* metalHeader = new QHBoxLayout();
+    auto* metalLbl = new QLabel(tr("Metallic"), lookPanel);
+    metalLbl->setObjectName(QStringLiteral("SectionLabel"));
+    m_metallicLabel = new QLabel(lookPanel);
+    m_metallicLabel->setObjectName(QStringLiteral("ValueReadout"));
+    metalHeader->addWidget(metalLbl);
+    metalHeader->addStretch(1);
+    metalHeader->addWidget(m_metallicLabel);
+    lookRoot->addLayout(metalHeader);
+
+    m_metallicSlider = new QSlider(Qt::Horizontal, lookPanel);
+    m_metallicSlider->setRange(0, 100);
+    m_metallicSlider->setValue(static_cast<int>(std::lround(m_materialSettings.metallic * 100.0f)));
+    connect(m_metallicSlider, &QSlider::valueChanged, this, [this](int val) {
+        if (m_updatingInspectorUi) return;
+        m_materialSettings.metallic = static_cast<float>(val) / 100.0f;
+        applySceneLookToViewport();
+    });
+    lookRoot->addWidget(m_metallicSlider);
+
+    auto* lightLabel = new QLabel(tr("Key Light"), lookPanel);
+    lightLabel->setObjectName(QStringLiteral("SectionLabel"));
+    lookRoot->addWidget(lightLabel);
+
+    m_keyAzimuthSlider = new QSlider(Qt::Horizontal, lookPanel);
+    m_keyAzimuthSlider->setRange(-180, 180);
+    m_keyAzimuthSlider->setValue(static_cast<int>(std::lround(m_lightingSettings.keyAzimuthDeg)));
+    m_keyAzimuthSlider->setToolTip(tr("Key light azimuth"));
+    connect(m_keyAzimuthSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_lightingSettings.keyAzimuthDeg = static_cast<float>(val);
+        applySceneLookToViewport();
+    });
+    lookRoot->addWidget(m_keyAzimuthSlider);
+
+    m_keyElevationSlider = new QSlider(Qt::Horizontal, lookPanel);
+    m_keyElevationSlider->setRange(-60, 85);
+    m_keyElevationSlider->setValue(static_cast<int>(std::lround(m_lightingSettings.keyElevationDeg)));
+    m_keyElevationSlider->setToolTip(tr("Key light elevation"));
+    connect(m_keyElevationSlider, &QSlider::valueChanged, this, [this](int val) {
+        m_lightingSettings.keyElevationDeg = static_cast<float>(val);
+        applySceneLookToViewport();
+    });
+    lookRoot->addWidget(m_keyElevationSlider);
+
+    m_keyIntensitySlider = new QSlider(Qt::Horizontal, lookPanel);
+    m_keyIntensitySlider->setRange(10, 160);
+    m_keyIntensitySlider->setValue(static_cast<int>(std::lround(m_lightingSettings.keyIntensity * 100.0f)));
+    m_keyIntensitySlider->setToolTip(tr("Key light intensity"));
+    connect(m_keyIntensitySlider, &QSlider::valueChanged, this, [this](int val) {
+        m_lightingSettings.keyIntensity = static_cast<float>(val) / 100.0f;
+        applySceneLookToViewport();
+    });
+    lookRoot->addWidget(m_keyIntensitySlider);
+
+    // Camera snap views + Bookmarks
+    auto* camLabel = new QLabel(tr("Camera Views"), lookPanel);
+    camLabel->setObjectName(QStringLiteral("SectionLabel"));
+    lookRoot->addWidget(camLabel);
+
+    auto* snapGrid = new QGridLayout();
+    snapGrid->setSpacing(6);
+    constexpr float kHalfPi = 1.57079632679f;
+    struct ViewSnap { const char* name; float yaw; float pitch; };
+    const ViewSnap snaps[6] = {
+        {"Front", 0.0f, 0.0f},
+        {"Back", 3.14159265f, 0.0f},
+        {"Left", -kHalfPi, 0.0f},
+        {"Right", kHalfPi, 0.0f},
+        {"Top", 0.0f, 1.50f},
+        {"3/4", 0.55f, 0.35f},
+    };
+    for (int i = 0; i < 6; ++i) {
+        auto* btn = new QPushButton(tr(snaps[i].name), lookPanel);
+        const float y = snaps[i].yaw;
+        const float p = snaps[i].pitch;
+        connect(btn, &QPushButton::clicked, this, [this, y, p]() {
+            if (m_viewportWindow) {
+                m_viewportWindow->camera().setOrientation(y, p);
+                m_viewportWindow->requestUpdate();
+            }
+        });
+        snapGrid->addWidget(btn, i / 3, i % 3);
+    }
+    lookRoot->addLayout(snapGrid);
+
+    m_cameraBookmarkList = new QListWidget(lookPanel);
+    m_cameraBookmarkList->setMaximumHeight(96);
+    connect(m_cameraBookmarkList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+        const int row = m_cameraBookmarkList->row(item);
+        if (row >= 0 && static_cast<std::size_t>(row) < m_cameraBookmarks.size() && m_viewportWindow) {
+            m_viewportWindow->camera().applyBookmark(m_cameraBookmarks[static_cast<std::size_t>(row)]);
+            m_viewportWindow->requestUpdate();
+        }
+    });
+    lookRoot->addWidget(m_cameraBookmarkList);
+
+    auto* bmRow = new QHBoxLayout();
+    auto* addBmBtn = new QPushButton(tr("Save View"), lookPanel);
+    auto* renderBtn = new QPushButton(tr("Render PNG"), lookPanel);
+    connect(addBmBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_viewportWindow) return;
+        const std::string name = "View " + std::to_string(m_cameraBookmarks.size() + 1);
+        m_cameraBookmarks.push_back(m_viewportWindow->camera().toBookmark(name));
+        if (m_cameraBookmarkList) {
+            m_cameraBookmarkList->addItem(QString::fromStdString(name));
+        }
+    });
+    connect(renderBtn, &QPushButton::clicked, this, &MainWindow::onRenderStillImage);
+    bmRow->addWidget(addBmBtn);
+    bmRow->addWidget(renderBtn);
+    lookRoot->addLayout(bmRow);
+
+    lookRoot->addStretch(1);
+    lookScroll->setWidget(lookPanel);
+    tabs->addTab(lookScroll, tr("Look"));
+
+    dock->setWidget(tabs);
     addDockWidget(Qt::RightDockWidgetArea, dock);
+}
+
+void MainWindow::applySceneLookToViewport() {
+    if (m_roughnessLabel) {
+        m_roughnessLabel->setText(QString::number(m_materialSettings.roughness, 'f', 2));
+    }
+    if (m_metallicLabel) {
+        m_metallicLabel->setText(QString::number(m_materialSettings.metallic, 'f', 2));
+    }
+    if (m_viewportWindow) {
+        m_viewportWindow->setSceneLook(m_materialSettings, m_lightingSettings);
+    }
 }
 
 void MainWindow::refreshInspectorUi() {
@@ -1344,6 +1619,176 @@ void MainWindow::onExportPly() {
         !saveFile.commit()) {
         QMessageBox::warning(
             this, tr("Export Failed"), tr("Could not write PLY file:\n%1").arg(saveFile.errorString()));
+    }
+}
+
+void MainWindow::onImportUsda() {
+    if (!confirmDiscardChanges()) return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Import OpenUSD ASCII"), QString(), tr("OpenUSD ASCII (*.usda)"));
+    if (path.isEmpty()) return;
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("Import Failed"), file.errorString());
+        return;
+    }
+    const QByteArray bytes = file.readAll();
+    std::istringstream iss(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+    auto result = readUsda(iss);
+    if (!result.ok()) {
+        QMessageBox::warning(this, tr("Import Failed"), QString::fromStdString(result.error));
+        return;
+    }
+    m_document.replaceSubTools(std::move(result.value->subTools()),
+                               0,
+                               QFileInfo(path).completeBaseName().toStdString());
+    m_document.markSaved();
+    m_currentFilePath.clear();
+    if (m_viewportWindow) m_viewportWindow->setDocument(&m_document);
+    refreshInspectorUi();
+    updateWindowTitleAndActions();
+    updateStatusMetrics();
+}
+
+void MainWindow::onExportUsda() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Export OpenUSD ASCII"), QString(), tr("OpenUSD ASCII (*.usda)"));
+    if (path.isEmpty()) return;
+
+    std::ostringstream oss;
+    const IoStatus status = writeUsda(oss, m_document);
+    if (!status.ok) {
+        QMessageBox::warning(this, tr("Export Failed"), QString::fromStdString(status.error));
+        return;
+    }
+    const std::string payload = oss.str();
+    QSaveFile saveFile(path);
+    if (!saveFile.open(QIODevice::WriteOnly) ||
+        saveFile.write(payload.data(), static_cast<qint64>(payload.size())) !=
+            static_cast<qint64>(payload.size()) ||
+        !saveFile.commit()) {
+        QMessageBox::warning(this, tr("Export Failed"), saveFile.errorString());
+    }
+}
+
+void MainWindow::onImportFbx() {
+    if (!confirmDiscardChanges()) return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Import FBX ASCII"), QString(), tr("FBX ASCII (*.fbx)"));
+    if (path.isEmpty()) return;
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, tr("Import Failed"), file.errorString());
+        return;
+    }
+    const QByteArray bytes = file.readAll();
+    std::istringstream iss(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+    auto result = readFbxAscii(iss);
+    if (!result.ok()) {
+        QMessageBox::warning(this, tr("Import Failed"), QString::fromStdString(result.error));
+        return;
+    }
+    m_document.replaceSubTools(std::move(result.value->subTools()),
+                               0,
+                               QFileInfo(path).completeBaseName().toStdString());
+    m_document.markSaved();
+    m_currentFilePath.clear();
+    if (m_viewportWindow) m_viewportWindow->setDocument(&m_document);
+    refreshInspectorUi();
+    updateWindowTitleAndActions();
+    updateStatusMetrics();
+}
+
+void MainWindow::onExportFbx() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Export FBX ASCII"), QString(), tr("FBX ASCII (*.fbx)"));
+    if (path.isEmpty()) return;
+
+    std::ostringstream oss;
+    const IoStatus status = writeFbxAscii(oss, m_document);
+    if (!status.ok) {
+        QMessageBox::warning(this, tr("Export Failed"), QString::fromStdString(status.error));
+        return;
+    }
+    const std::string payload = oss.str();
+    QSaveFile saveFile(path);
+    if (!saveFile.open(QIODevice::WriteOnly) ||
+        saveFile.write(payload.data(), static_cast<qint64>(payload.size())) !=
+            static_cast<qint64>(payload.size()) ||
+        !saveFile.commit()) {
+        QMessageBox::warning(this, tr("Export Failed"), saveFile.errorString());
+    }
+}
+
+void MainWindow::onBakePolypaintTexture() {
+    if (m_document.mesh().uvs.size() != m_document.mesh().vertexCount()) {
+        m_document.unwrapActiveSubToolUvs(true);
+        if (m_viewportWindow) m_viewportWindow->syncDocument();
+        refreshInspectorUi();
+        updateWindowTitleAndActions();
+    }
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Bake Polypaint Texture"), QString(), tr("PNG Image (*.png)"));
+    if (path.isEmpty()) return;
+
+    const TextureImage tex = bakeVertexColorToTexture(m_document.mesh(), 1024, 1024);
+    if (tex.empty()) {
+        QMessageBox::warning(this, tr("Bake Failed"), tr("Could not bake vertex colors to texture."));
+        return;
+    }
+    QImage img(tex.rgba.data(),
+               static_cast<int>(tex.width),
+               static_cast<int>(tex.height),
+               static_cast<int>(tex.width * 4u),
+               QImage::Format_RGBA8888);
+    if (!img.save(path)) {
+        QMessageBox::warning(this, tr("Bake Failed"), tr("Could not save PNG image."));
+    } else {
+        statusBar()->showMessage(tr("Baked 1024x1024 polypaint texture"), 3000);
+    }
+}
+
+void MainWindow::onRenderStillImage() {
+    if (!m_viewportWindow) return;
+
+    const QStringList resolutions{
+        QStringLiteral("1280x720 (HD)"),
+        QStringLiteral("1920x1080 (Full HD)"),
+        QStringLiteral("2560x1440 (QHD)"),
+        QStringLiteral("3840x2160 (4K UHD)"),
+    };
+    bool ok = false;
+    const QString chosen = QInputDialog::getItem(
+        this, tr("Render Still Image"), tr("Output resolution:"), resolutions, 1, false, &ok);
+    if (!ok) return;
+
+    std::uint32_t w = 1920, h = 1080;
+    if (chosen.startsWith(QStringLiteral("1280"))) { w = 1280; h = 720; }
+    else if (chosen.startsWith(QStringLiteral("2560"))) { w = 2560; h = 1440; }
+    else if (chosen.startsWith(QStringLiteral("3840"))) { w = 3840; h = 2160; }
+
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Save Still Render"), QString(), tr("PNG Image (*.png);;JPEG Image (*.jpg)"));
+    if (path.isEmpty()) return;
+
+    std::vector<std::uint8_t> rgba;
+    std::string error;
+    if (!m_viewportWindow->renderStillImage(w, h, rgba, error)) {
+        QMessageBox::warning(this, tr("Render Failed"), QString::fromStdString(error));
+        return;
+    }
+
+    QImage img(rgba.data(),
+               static_cast<int>(w),
+               static_cast<int>(h),
+               static_cast<int>(w * 4u),
+               QImage::Format_RGBA8888);
+    if (!img.save(path)) {
+        QMessageBox::warning(this, tr("Render Failed"), tr("Could not save rendered image."));
+    } else {
+        statusBar()->showMessage(tr("Rendered %1x%2 still image").arg(w).arg(h), 3000);
     }
 }
 

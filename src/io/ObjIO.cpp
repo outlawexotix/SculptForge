@@ -53,6 +53,8 @@ bool parseFaceVertexIndex(const std::string& token, std::size_t vertexCount, std
 
 IoResult<Mesh> readObj(std::istream& in) {
     Mesh mesh;
+    std::vector<Vec2> parsedUvs;
+    bool hasUvs = false;
     std::string line;
     std::size_t lineNumber = 0;
 
@@ -105,6 +107,11 @@ IoResult<Mesh> readObj(std::istream& in) {
             } else {
                 mesh.colors.push_back(Mesh::kDefaultClayColor);
             }
+        } else if (keyword == "vt") {
+            float u = 0.0f, v = 0.0f;
+            if ((iss >> u >> v) && std::isfinite(u) && std::isfinite(v)) {
+                parsedUvs.push_back(Vec2{u, v});
+            }
         } else if (keyword == "f") {
             std::vector<std::uint32_t> faceIndices;
             std::string token;
@@ -113,6 +120,22 @@ IoResult<Mesh> readObj(std::istream& in) {
                 if (!parseFaceVertexIndex(token, mesh.vertices.size(), idx)) {
                     return IoResult<Mesh>::failure(
                         "Invalid face index '" + token + "' at OBJ line " + std::to_string(lineNumber) + ".");
+                }
+                // Bind optional vt index (v/vt or v/vt/vn) onto vertex idx
+                const std::size_t slash1 = token.find('/');
+                if (slash1 != std::string::npos && !parsedUvs.empty()) {
+                    const std::size_t slash2 = token.find('/', slash1 + 1);
+                    const std::string vtStr = (slash2 == std::string::npos)
+                                                  ? token.substr(slash1 + 1)
+                                                  : token.substr(slash1 + 1, slash2 - slash1 - 1);
+                    std::uint32_t vtIdx = 0;
+                    if (!vtStr.empty() && parseFaceVertexIndex(vtStr, parsedUvs.size(), vtIdx)) {
+                        if (mesh.uvs.size() < mesh.vertices.size()) {
+                            mesh.uvs.resize(mesh.vertices.size());
+                        }
+                        mesh.uvs[idx] = parsedUvs[vtIdx];
+                        hasUvs = true;
+                    }
                 }
                 faceIndices.push_back(idx);
             }
@@ -143,6 +166,9 @@ IoResult<Mesh> readObj(std::istream& in) {
         return IoResult<Mesh>::failure("OBJ file contains no valid triangle geometry.");
     }
 
+    if (hasUvs && mesh.uvs.size() < mesh.vertices.size()) {
+        mesh.uvs.resize(mesh.vertices.size());
+    }
     rebuildDerivedData(mesh);
     return IoResult<Mesh>::success(std::move(mesh));
 }
@@ -179,12 +205,23 @@ IoStatus writeObj(std::ostream& out, const Mesh& mesh) {
         out << '\n';
     }
 
+    const bool writeUvs = (mesh.uvs.size() == mesh.vertices.size());
+    if (writeUvs) {
+        for (const Vec2& uv : mesh.uvs) {
+            out << "vt " << uv.u << ' ' << uv.v << '\n';
+        }
+    }
+
     const std::size_t triCount = mesh.triangleCount();
     for (std::size_t t = 0; t < triCount; ++t) {
         const std::uint32_t i0 = mesh.indices[t * 3 + 0] + 1;
         const std::uint32_t i1 = mesh.indices[t * 3 + 1] + 1;
         const std::uint32_t i2 = mesh.indices[t * 3 + 2] + 1;
-        out << "f " << i0 << ' ' << i1 << ' ' << i2 << '\n';
+        if (writeUvs) {
+            out << "f " << i0 << '/' << i0 << ' ' << i1 << '/' << i1 << ' ' << i2 << '/' << i2 << '\n';
+        } else {
+            out << "f " << i0 << ' ' << i1 << ' ' << i2 << '\n';
+        }
     }
 
     if (!out.good()) {

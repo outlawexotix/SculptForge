@@ -159,6 +159,25 @@ inline void applyStudioTheme(QApplication& app) {
             border: 1px solid #2a2e37;
             selection-background-color: #2563eb;
         }
+        QTabWidget::pane {
+            border: none;
+            background-color: #121418;
+        }
+        QTabBar::tab {
+            background-color: #121418;
+            color: #8b919e;
+            border: none;
+            border-bottom: 2px solid transparent;
+            padding: 6px 14px;
+            font-weight: 600;
+        }
+        QTabBar::tab:hover {
+            color: #e4e6eb;
+        }
+        QTabBar::tab:selected {
+            color: #ffffff;
+            border-bottom-color: #3b82f6;
+        }
         QDoubleSpinBox {
             background-color: #14161b;
             color: #e4e6eb;

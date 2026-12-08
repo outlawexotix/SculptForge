@@ -100,6 +100,26 @@ void ViewportWindow::frameMesh() {
     }
 }
 
+void ViewportWindow::setSceneLook(const MaterialSettings& material, const LightingSettings& lighting) {
+    if (m_renderer) {
+        m_renderer->setSceneLook(material, lighting);
+    }
+    requestUpdate();
+}
+
+bool ViewportWindow::renderStillImage(std::uint32_t width,
+                                      std::uint32_t height,
+                                      std::vector<std::uint8_t>& outRgba,
+                                      std::string& errorOut) {
+    ensureInitialized();
+    if (!m_rendererReady || !m_renderer) {
+        errorOut = "Viewport renderer is not ready.";
+        return false;
+    }
+    syncDocument();
+    return m_renderer->renderToRgba8(m_camera, width, height, outRgba, errorOut);
+}
+
 void ViewportWindow::ensureInitialized() {
     if (m_rendererReady || m_initFailed || !m_renderer) {
         return;

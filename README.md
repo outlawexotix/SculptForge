@@ -2,15 +2,15 @@
 
 SculptForge is an original, standalone Windows desktop 3D sculpting and digital modeling application built with C++20, Qt 6, and DirectX 12.
 
-## Features (Phase 1 & Phase 2)
+## Features (Phase 1 – Phase 3)
 
 - **Multi-SubTool Scene & Transforms:** Add, duplicate, delete, toggle visibility, and numerically transform multiple subtools in one scene.
 - **Brush Families & Alphas:** `Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, and `Paint` (polypaint) with radial/square/noise/custom-image alpha projection, Mirror-X symmetry, and invert stroke.
 - **Stylus & Pen Tools:** Separate **Pressure → Strength** and **Pressure → Radius** mapping, **Pen Curve (Gamma)** slider, **Tilt → Alpha angle** rotation, **Eraser end** detection (`Invert Brush` or `Smooth`), stylus barrel-button navigation, **LazyMouse** stroke stabilizer (`L`), and live pen pressure/tilt telemetry in the status bar.
 - **Masking & Polypaint:** Per-vertex masking (`Ctrl`-drag quick mask, `Clear`/`Invert`/`Blur`) and RGB vertex color painting rendered in DirectX 12.
-- **Subdivision Levels:** Watertight X-symmetric Loop triangle subdivision with coarse-to-fine detail propagation.
-- **Non-Destructive Sculpt Layers:** Per-subtool layers with visibility toggles, intensity sliders (`-1.0` to `2.0`), and undoable baking.
-- **Interchange & Crash-Safe Persistence:** OBJ (with optional vertex colors), ASCII/binary STL, ASCII/binary PLY (with RGB vertex colors), chunk-framed `.sforge` v2 with lossless v1 → v2 migration, atomic `QSaveFile` saves, and automatic crash recovery snapshots.
+- **Topology & Production:** Watertight Loop **Subdivision Levels** with coarse-to-fine detail propagation, Surface Nets **Voxel Remeshing**, curvature-weighted **Decimation**, non-destructive **Sculpt Layers**, automatic **Box-Atlas UV Unwrapping**, and **Polypaint → PNG Texture Baking** with edge dilation.
+- **Materials, Lighting, Cameras & Still Rendering:** PBR-inspired material presets (`Sculptor Clay`, `Matte Wax`, `Brushed Metal`, `Ceramic Gloss`, `Chalk`) with Roughness/Metallic sliders, adjustable Key Light azimuth/elevation/intensity, camera snap views & bookmarks, and offscreen D3D12 still-image rendering up to 4K (`Ctrl+R`).
+- **Interchange & Crash-Safe Persistence:** OBJ (with optional vertex colors & `vt` UVs), ASCII/binary STL, ASCII/binary PLY (with RGB vertex colors), OpenUSD ASCII (`.usda`), FBX 7.4 ASCII (`.fbx`), chunk-framed `.sforge` v2 with lossless v1 → v2 migration, atomic `QSaveFile` saves, and automatic crash recovery snapshots.
 
 ## Prerequisites (Windows x64)
 
@@ -38,7 +38,7 @@ This stages a standalone portable folder at `out/package/SculptForge/` containin
 
 ## Controls & Shortcuts
 
-- **Left-drag on mesh:** Sculpt / Paint (supports tablet pressure)
+- **Left-drag on mesh:** Sculpt / Paint (supports tablet pressure & tilt)
 - **`Ctrl` + Left-drag:** Quick Mask (`Ctrl + Shift` to unmask)
 - **`Shift` + Left-drag:** Quick Smooth
 - **Right-drag / Alt + Left-drag / Left-drag on empty canvas:** Orbit camera
@@ -46,8 +46,9 @@ This stages a standalone portable folder at `out/package/SculptForge/` containin
 - **Mouse wheel / Alt + Right-drag:** Zoom camera
 - **`1`–`0`:** Switch brush (`Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, `Paint`)
 - **`[` / `]`:** Decrease / increase brush radius
-- **`X`:** Toggle Mirror X symmetry
+- **`X` / `L`:** Toggle Mirror X symmetry / LazyMouse stabilizer
 - **`F`:** Frame scene
+- **`Ctrl+R`:** Render still image (HD / Full HD / QHD / 4K PNG/JPG)
 - **`Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`):** Undo / Redo
 - **`Ctrl+N` / `Ctrl+O` / `Ctrl+S`:** New Sphere / Open `.sforge` / Save `.sforge`
 
@@ -56,4 +57,5 @@ This stages a standalone portable folder at `out/package/SculptForge/` containin
 - [Design Proposal](docs/design.md)
 - [Phase 1 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-1.md)
 - [Phase 2 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-2.md)
+- [Phase 3 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-3.md)
 - [Reference Material](docs/reference-material.md)

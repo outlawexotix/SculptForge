@@ -40,6 +40,9 @@ public:
     bool setActiveSubToolTransform(const Transform& transform, bool recordUndo = true);
     bool subdivideActiveSubTool(bool recordUndo = true);
     bool setActiveSubdivisionLevel(std::size_t targetLevel);
+    bool remeshActiveSubTool(std::uint32_t resolution, bool recordUndo = true);
+    bool decimateActiveSubTool(float targetRatio, bool recordUndo = true);
+    bool unwrapActiveSubToolUvs(bool recordUndo = true);
     std::uint64_t addLayer(std::string name, bool recordUndo = true);
     bool deleteActiveLayer(bool recordUndo = true);
     bool setActiveLayer(std::optional<std::size_t> index) noexcept;

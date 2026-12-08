@@ -1,9 +1,11 @@
 #pragma once
 
+#include "core/SceneSettings.hpp"
 #include "core/Transform.hpp"
 #include "core/Vec3.hpp"
 
 #include <cstdint>
+#include <string>
 
 namespace sculptforge {
 
@@ -21,6 +23,9 @@ public:
     void pan(float deltaPixelsX, float deltaPixelsY) noexcept;
     void zoom(float wheelDeltaSteps) noexcept;
     void frameBounds(const Aabb& bounds) noexcept;
+    void setOrientation(float yawRadians, float pitchRadians) noexcept;
+    void applyBookmark(const CameraBookmark& bookmark) noexcept;
+    [[nodiscard]] CameraBookmark toBookmark(std::string name) const;
 
     [[nodiscard]] Vec3 position() const noexcept;
     [[nodiscard]] Vec3 target() const noexcept { return m_target; }

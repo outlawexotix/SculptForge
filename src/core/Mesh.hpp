@@ -8,6 +8,12 @@
 
 namespace sculptforge {
 
+struct Vec2 {
+    float u = 0.0f;
+    float v = 0.0f;
+    constexpr bool operator==(const Vec2&) const noexcept = default;
+};
+
 struct Mesh {
     static constexpr Vec3 kDefaultClayColor{0.72f, 0.69f, 0.65f};
 
@@ -15,6 +21,7 @@ struct Mesh {
     std::vector<Vec3> normals;
     std::vector<Vec3> colors;
     std::vector<float> masks;
+    std::vector<Vec2> uvs;
     std::vector<std::uint32_t> indices;
     std::vector<std::vector<std::uint32_t>> adjacency;
     Aabb bounds;

@@ -1,12 +1,14 @@
 #pragma once
 
 #include "core/Mesh.hpp"
+#include "core/SceneSettings.hpp"
 #include "core/Transform.hpp"
 #include "viewport/Camera.hpp"
 
 #include <cstdint>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace sculptforge {
 
@@ -28,8 +30,14 @@ public:
                             std::uint32_t height,
                             std::string& errorOut) = 0;
     virtual void resize(std::uint32_t width, std::uint32_t height) = 0;
+    virtual void setSceneLook(const MaterialSettings& material, const LightingSettings& lighting) = 0;
     virtual bool syncScene(std::span<const RenderSubTool> subTools) = 0;
     virtual bool render(const Camera& camera) = 0;
+    virtual bool renderToRgba8(const Camera& camera,
+                               std::uint32_t width,
+                               std::uint32_t height,
+                               std::vector<std::uint8_t>& outRgba,
+                               std::string& errorOut) = 0;
     virtual void shutdown() = 0;
 };
 

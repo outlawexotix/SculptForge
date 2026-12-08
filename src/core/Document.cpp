@@ -1,5 +1,7 @@
 #include "core/Document.hpp"
+#include "core/Remesh.hpp"
 #include "core/Subdivision.hpp"
+#include "core/UvUnwrap.hpp"
 
 #include <algorithm>
 
@@ -238,6 +240,120 @@ bool Document::setActiveSubdivisionLevel(std::size_t targetLevel) {
     ++active.topologyRevision;
     ++active.geometryRevision;
     ++m_sceneRevision;
+    return true;
+}
+
+bool Document::remeshActiveSubTool(std::uint32_t resolution, bool recordUndo) {
+    if (m_subTools.empty()) {
+        return false;
+    }
+    SubTool& active = activeSubTool();
+    if (active.mesh.empty()) {
+        return false;
+    }
+
+    std::vector<SubTool> before = recordUndo ? m_subTools : std::vector<SubTool>{};
+    const std::size_t beforeActive = m_activeSubToolIndex;
+
+    if (!active.layers.empty()) {
+        active.evaluateLayers();
+        active.layers.clear();
+        active.layerBaseVertices.clear();
+        active.activeLayerIndex.reset();
+    }
+
+    Mesh remeshed = voxelRemesh(active.mesh, resolution);
+    if (remeshed.empty()) {
+        return false;
+    }
+
+    active.subdivLevels.clear();
+    active.activeSubdivLevel = 0;
+    active.mesh = std::move(remeshed);
+    ++active.topologyRevision;
+    ++active.geometryRevision;
+    ++m_sceneRevision;
+
+    if (recordUndo) {
+        m_history.pushAction(SubToolSnapshotAction{
+            std::move(before), beforeActive, m_subTools, m_activeSubToolIndex});
+    }
+    return true;
+}
+
+bool Document::decimateActiveSubTool(float targetRatio, bool recordUndo) {
+    if (m_subTools.empty()) {
+        return false;
+    }
+    SubTool& active = activeSubTool();
+    if (active.mesh.empty()) {
+        return false;
+    }
+
+    std::vector<SubTool> before = recordUndo ? m_subTools : std::vector<SubTool>{};
+    const std::size_t beforeActive = m_activeSubToolIndex;
+
+    if (!active.layers.empty()) {
+        active.evaluateLayers();
+        active.layers.clear();
+        active.layerBaseVertices.clear();
+        active.activeLayerIndex.reset();
+    }
+
+    Mesh decimated = decimateMesh(active.mesh, targetRatio);
+    if (decimated.empty()) {
+        return false;
+    }
+
+    active.subdivLevels.clear();
+    active.activeSubdivLevel = 0;
+    active.mesh = std::move(decimated);
+    ++active.topologyRevision;
+    ++active.geometryRevision;
+    ++m_sceneRevision;
+
+    if (recordUndo) {
+        m_history.pushAction(SubToolSnapshotAction{
+            std::move(before), beforeActive, m_subTools, m_activeSubToolIndex});
+    }
+    return true;
+}
+
+bool Document::unwrapActiveSubToolUvs(bool recordUndo) {
+    if (m_subTools.empty()) {
+        return false;
+    }
+    SubTool& active = activeSubTool();
+    if (active.mesh.empty()) {
+        return false;
+    }
+
+    std::vector<SubTool> before = recordUndo ? m_subTools : std::vector<SubTool>{};
+    const std::size_t beforeActive = m_activeSubToolIndex;
+
+    if (!active.layers.empty()) {
+        active.evaluateLayers();
+        active.layers.clear();
+        active.layerBaseVertices.clear();
+        active.activeLayerIndex.reset();
+    }
+
+    Mesh unwrapped = unwrapMeshBoxAtlas(active.mesh);
+    if (unwrapped.empty()) {
+        return false;
+    }
+
+    active.subdivLevels.clear();
+    active.activeSubdivLevel = 0;
+    active.mesh = std::move(unwrapped);
+    ++active.topologyRevision;
+    ++active.geometryRevision;
+    ++m_sceneRevision;
+
+    if (recordUndo) {
+        m_history.pushAction(SubToolSnapshotAction{
+            std::move(before), beforeActive, m_subTools, m_activeSubToolIndex});
+    }
     return true;
 }
 

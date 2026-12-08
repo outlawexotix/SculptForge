@@ -3,8 +3,10 @@
 #include "app/AutosaveManager.hpp"
 #include "core/Brush.hpp"
 #include "core/Document.hpp"
+#include "core/SceneSettings.hpp"
 
 #include <QMainWindow>
+#include <vector>
 
 class QAction;
 class QButtonGroup;
@@ -40,6 +42,7 @@ private:
     void setupBrushDock();
     void setupInspectorDock();
     void applyBrushUiToViewport();
+    void applySceneLookToViewport();
     void refreshInspectorUi();
     void applyTransformUiToActiveSubTool();
     void updateWindowTitleAndActions();
@@ -56,6 +59,12 @@ private:
     void onExportObj();
     void onExportStl();
     void onExportPly();
+    void onExportUsda();
+    void onImportUsda();
+    void onExportFbx();
+    void onImportFbx();
+    void onBakePolypaintTexture();
+    void onRenderStillImage();
     void checkCrashRecoveryOnStartup();
     bool confirmDiscardChanges();
     void onRendererInitFailed(const QString& errorMessage);
@@ -64,6 +73,9 @@ private:
     AutosaveManager m_autosave;
     QString m_currentFilePath;
     BrushSettings m_brushSettings;
+    MaterialSettings m_materialSettings;
+    LightingSettings m_lightingSettings;
+    std::vector<CameraBookmark> m_cameraBookmarks;
 
     QWidget* m_viewportHost = nullptr;
     ViewportWindow* m_viewportWindow = nullptr;
@@ -102,6 +114,15 @@ private:
     QListWidget* m_layerList = nullptr;
     QSlider* m_layerIntensitySlider = nullptr;
     QLabel* m_layerIntensityLabel = nullptr;
+    QComboBox* m_materialPresetCombo = nullptr;
+    QSlider* m_roughnessSlider = nullptr;
+    QLabel* m_roughnessLabel = nullptr;
+    QSlider* m_metallicSlider = nullptr;
+    QLabel* m_metallicLabel = nullptr;
+    QSlider* m_keyAzimuthSlider = nullptr;
+    QSlider* m_keyElevationSlider = nullptr;
+    QSlider* m_keyIntensitySlider = nullptr;
+    QListWidget* m_cameraBookmarkList = nullptr;
     bool m_updatingInspectorUi = false;
 
     QLabel* m_navHintLabel = nullptr;

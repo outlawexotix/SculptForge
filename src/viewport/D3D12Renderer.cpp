@@ -609,61 +609,62 @@ bool D3D12Renderer::syncScene(std::span<const RenderSubTool> subTools) {
     return true;
 }
 
-bool D3D12Renderer::render(const Camera& camera) {
-    if (!m_initialized || !m_swapChain || !m_renderTargets[m_frameIndex]) {
-        return false;
-    }
+void D3D12Renderer::setSceneLook(const MaterialSettings& material, const LightingSettings& lighting) {
+    m_material = material;
+    m_lighting = lighting;
+}
 
+void D3D12Renderer::recordSceneDraws(const Camera& camera,
+                                     std::uint32_t width,
+                                     std::uint32_t height,
+                                     D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle,
+                                     D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle,
+                                     std::uint32_t frameSlotBase) {
     const Mat4 viewProj = camera.viewProjectionMatrix();
     const Vec3 eye = camera.position();
-    const Vec3 keyDir = normalizedOrZero(Vec3{0.55f, 0.78f, 0.62f});
+    const Vec3 keyDir = m_lighting.keyLightDirection();
 
     auto writeSlot = [&](std::uint32_t slot, const Mat4& model, const std::array<float, 4>& color)
         -> D3D12_GPU_VIRTUAL_ADDRESS {
         const std::size_t globalSlot =
-            static_cast<std::size_t>(m_frameIndex) * kMaxDrawSlotsPerFrame + slot;
+            static_cast<std::size_t>(frameSlotBase) * kMaxDrawSlotsPerFrame + slot;
         FrameConstants constants{};
         constants.model = model.m;
         constants.viewProj = viewProj.m;
         constants.cameraPos = {eye.x, eye.y, eye.z, 1.0f};
         constants.keyLightDir = {keyDir.x, keyDir.y, keyDir.z, 0.0f};
         constants.baseColor = color;
+        constants.materialParams = {
+            m_material.roughness,
+            m_material.metallic,
+            m_material.specularStrength,
+            m_material.wrapDiffuse,
+        };
+        constants.lightParams = {
+            m_lighting.keyIntensity,
+            m_lighting.fillIntensity,
+            m_lighting.rimIntensity,
+            m_lighting.ambientIntensity,
+        };
         std::memcpy(m_constantBufferMapped + globalSlot * sizeof(FrameConstants),
                     &constants,
                     sizeof(FrameConstants));
         return m_constantBuffer->GetGPUVirtualAddress() + globalSlot * sizeof(FrameConstants);
     };
 
-    auto& allocator = m_commandAllocators[m_frameIndex];
-    if (FAILED(allocator->Reset()) || FAILED(m_commandList->Reset(allocator.Get(), m_meshPso.Get()))) {
-        return false;
-    }
-
-    D3D12_RESOURCE_BARRIER toRt{};
-    toRt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    toRt.Transition.pResource = m_renderTargets[m_frameIndex].Get();
-    toRt.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
-    toRt.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    toRt.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    m_commandList->ResourceBarrier(1, &toRt);
-
-    D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
-    rtvHandle.ptr += static_cast<SIZE_T>(m_frameIndex) * m_rtvDescriptorSize;
-    D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_dsvHeap->GetCPUDescriptorHandleForHeapStart();
-
-    constexpr float kClearColor[4] = {0.078f, 0.086f, 0.102f, 1.0f};
-    m_commandList->ClearRenderTargetView(rtvHandle, kClearColor, 0, nullptr);
+    const float clearColor[4] = {
+        m_lighting.clearColor.x, m_lighting.clearColor.y, m_lighting.clearColor.z, 1.0f};
+    m_commandList->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
     m_commandList->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
     m_commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, &dsvHandle);
 
-    D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f};
-    D3D12_RECT scissor{0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height)};
+    D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     m_commandList->RSSetViewports(1, &viewport);
     m_commandList->RSSetScissorRects(1, &scissor);
 
     m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
 
-    // Slot 0: Grid
     if (m_gridVertexCount > 0) {
         const auto cbAddr = writeSlot(0, Mat4::identity(), {1.0f, 1.0f, 1.0f, 1.0f});
         m_commandList->SetGraphicsRootConstantBufferView(0, cbAddr);
@@ -673,7 +674,6 @@ bool D3D12Renderer::render(const Camera& camera) {
         m_commandList->DrawInstanced(m_gridVertexCount, 1, 0, 0);
     }
 
-    // Slots 1..N: Visible SubTools
     m_commandList->SetPipelineState(m_meshPso.Get());
     m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
@@ -696,6 +696,31 @@ bool D3D12Renderer::render(const Camera& camera) {
         m_commandList->IASetIndexBuffer(&gpu.ibView);
         m_commandList->DrawIndexedInstanced(gpu.indexCount, 1, 0, 0, 0);
     }
+}
+
+bool D3D12Renderer::render(const Camera& camera) {
+    if (!m_initialized || !m_swapChain || !m_renderTargets[m_frameIndex]) {
+        return false;
+    }
+
+    auto& allocator = m_commandAllocators[m_frameIndex];
+    if (FAILED(allocator->Reset()) || FAILED(m_commandList->Reset(allocator.Get(), m_meshPso.Get()))) {
+        return false;
+    }
+
+    D3D12_RESOURCE_BARRIER toRt{};
+    toRt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toRt.Transition.pResource = m_renderTargets[m_frameIndex].Get();
+    toRt.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+    toRt.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    toRt.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    m_commandList->ResourceBarrier(1, &toRt);
+
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    rtvHandle.ptr += static_cast<SIZE_T>(m_frameIndex) * m_rtvDescriptorSize;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+
+    recordSceneDraws(camera, m_width, m_height, rtvHandle, dsvHandle, m_frameIndex);
 
     D3D12_RESOURCE_BARRIER toPresent{};
     toPresent.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -718,6 +743,189 @@ bool D3D12Renderer::render(const Camera& camera) {
 
     waitForGpu();
     m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
+    return true;
+}
+
+bool D3D12Renderer::renderToRgba8(const Camera& camera,
+                                  std::uint32_t width,
+                                  std::uint32_t height,
+                                  std::vector<std::uint8_t>& outRgba,
+                                  std::string& errorOut) {
+    if (!m_initialized || !m_device) {
+        errorOut = "DirectX 12 renderer is not initialized.";
+        return false;
+    }
+    width = std::clamp(width, 64u, 4096u);
+    height = std::clamp(height, 64u, 4096u);
+
+    waitForGpu();
+
+    const auto defHeap = defaultHeapProps();
+
+    // Offscreen color target
+    D3D12_RESOURCE_DESC rtDesc{};
+    rtDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rtDesc.Width = width;
+    rtDesc.Height = height;
+    rtDesc.DepthOrArraySize = 1;
+    rtDesc.MipLevels = 1;
+    rtDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rtDesc.SampleDesc.Count = 1;
+    rtDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+
+    D3D12_CLEAR_VALUE rtClear{};
+    rtClear.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rtClear.Color[0] = m_lighting.clearColor.x;
+    rtClear.Color[1] = m_lighting.clearColor.y;
+    rtClear.Color[2] = m_lighting.clearColor.z;
+    rtClear.Color[3] = 1.0f;
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> offscreenRt;
+    HRESULT hr = m_device->CreateCommittedResource(&defHeap,
+                                                   D3D12_HEAP_FLAG_NONE,
+                                                   &rtDesc,
+                                                   D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                   &rtClear,
+                                                   IID_PPV_ARGS(&offscreenRt));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create offscreen render target", hr);
+        return false;
+    }
+
+    // Offscreen depth target
+    D3D12_RESOURCE_DESC dsDesc = rtDesc;
+    dsDesc.Format = DXGI_FORMAT_D32_FLOAT;
+    dsDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    D3D12_CLEAR_VALUE dsClear{};
+    dsClear.Format = DXGI_FORMAT_D32_FLOAT;
+    dsClear.DepthStencil.Depth = 1.0f;
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> offscreenDs;
+    hr = m_device->CreateCommittedResource(&defHeap,
+                                           D3D12_HEAP_FLAG_NONE,
+                                           &dsDesc,
+                                           D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                           &dsClear,
+                                           IID_PPV_ARGS(&offscreenDs));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create offscreen depth buffer", hr);
+        return false;
+    }
+
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc{};
+    rtvHeapDesc.NumDescriptors = 1;
+    rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> tmpRtvHeap;
+    hr = m_device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&tmpRtvHeap));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create offscreen RTV heap", hr);
+        return false;
+    }
+    m_device->CreateRenderTargetView(offscreenRt.Get(), nullptr, tmpRtvHeap->GetCPUDescriptorHandleForHeapStart());
+
+    D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc{};
+    dsvHeapDesc.NumDescriptors = 1;
+    dsvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> tmpDsvHeap;
+    hr = m_device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&tmpDsvHeap));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create offscreen DSV heap", hr);
+        return false;
+    }
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+    dsvDesc.Format = DXGI_FORMAT_D32_FLOAT;
+    dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    m_device->CreateDepthStencilView(offscreenDs.Get(), &dsvDesc, tmpDsvHeap->GetCPUDescriptorHandleForHeapStart());
+
+    // Readback buffer with 256-byte row-pitch alignment.
+    const std::uint32_t rowBytes = width * 4u;
+    const std::uint32_t alignedRowPitch =
+        (rowBytes + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
+    const std::uint64_t readbackSize = static_cast<std::uint64_t>(alignedRowPitch) * height;
+
+    D3D12_HEAP_PROPERTIES readbackHeap{};
+    readbackHeap.Type = D3D12_HEAP_TYPE_READBACK;
+    const auto rbDesc = bufferDesc(readbackSize);
+    Microsoft::WRL::ComPtr<ID3D12Resource> readbackBuf;
+    hr = m_device->CreateCommittedResource(&readbackHeap,
+                                           D3D12_HEAP_FLAG_NONE,
+                                           &rbDesc,
+                                           D3D12_RESOURCE_STATE_COPY_DEST,
+                                           nullptr,
+                                           IID_PPV_ARGS(&readbackBuf));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create readback buffer for still render", hr);
+        return false;
+    }
+
+    Camera renderCam = camera;
+    renderCam.setViewportSize(width, height);
+
+    auto& allocator = m_commandAllocators[m_frameIndex];
+    if (FAILED(allocator->Reset()) || FAILED(m_commandList->Reset(allocator.Get(), m_meshPso.Get()))) {
+        errorOut = "Failed to reset D3D12 command list for still render.";
+        return false;
+    }
+
+    recordSceneDraws(renderCam,
+                     width,
+                     height,
+                     tmpRtvHeap->GetCPUDescriptorHandleForHeapStart(),
+                     tmpDsvHeap->GetCPUDescriptorHandleForHeapStart(),
+                     m_frameIndex);
+
+    D3D12_RESOURCE_BARRIER toCopy{};
+    toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toCopy.Transition.pResource = offscreenRt.Get();
+    toCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    toCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    toCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    m_commandList->ResourceBarrier(1, &toCopy);
+
+    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+    srcLoc.pResource = offscreenRt.Get();
+    srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    srcLoc.SubresourceIndex = 0;
+
+    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+    dstLoc.pResource = readbackBuf.Get();
+    dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dstLoc.PlacedFootprint.Offset = 0;
+    dstLoc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    dstLoc.PlacedFootprint.Footprint.Width = width;
+    dstLoc.PlacedFootprint.Footprint.Height = height;
+    dstLoc.PlacedFootprint.Footprint.Depth = 1;
+    dstLoc.PlacedFootprint.Footprint.RowPitch = alignedRowPitch;
+
+    m_commandList->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+
+    if (FAILED(m_commandList->Close())) {
+        errorOut = "Failed to close D3D12 command list for still render.";
+        return false;
+    }
+
+    ID3D12CommandList* lists[] = {m_commandList.Get()};
+    m_commandQueue->ExecuteCommandLists(1, lists);
+    waitForGpu();
+
+    void* mapped = nullptr;
+    D3D12_RANGE readRange{0, static_cast<SIZE_T>(readbackSize)};
+    hr = readbackBuf->Map(0, &readRange, &mapped);
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to map readback buffer", hr);
+        return false;
+    }
+
+    outRgba.resize(static_cast<std::size_t>(rowBytes) * height);
+    const auto* srcBytes = static_cast<const std::uint8_t*>(mapped);
+    for (std::uint32_t y = 0; y < height; ++y) {
+        std::memcpy(outRgba.data() + static_cast<std::size_t>(y) * rowBytes,
+                    srcBytes + static_cast<std::size_t>(y) * alignedRowPitch,
+                    rowBytes);
+    }
+
+    D3D12_RANGE writeRange{0, 0};
+    readbackBuf->Unmap(0, &writeRange);
     return true;
 }
 
