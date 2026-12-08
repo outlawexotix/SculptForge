@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/AutosaveManager.hpp"
+#include "app/UserPreferences.hpp"
 #include "core/Brush.hpp"
 #include "core/Document.hpp"
 #include "core/PoseRig.hpp"
@@ -45,6 +46,9 @@ private:
     void setupInspectorDock();
     void setupTimelineDock();
     void openCommandConsole();
+    void openCommandSearch();
+    void loadUserPreferences();
+    void saveUserPreferences() const;
     void applyBrushUiToViewport();
     void applySceneLookToViewport();
     void refreshInspectorUi();
@@ -76,6 +80,7 @@ private:
     Document m_document;
     AutosaveManager m_autosave;
     QString m_currentFilePath;
+    UserPreferences m_preferences;
     BrushSettings m_brushSettings;
     MaterialSettings m_materialSettings;
     LightingSettings m_lightingSettings;

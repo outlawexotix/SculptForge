@@ -208,6 +208,35 @@ void ViewportWindow::beginPointer(const QPointF& pos,
     m_lastPointerPos = pos;
     const bool alt = mods.testFlag(Qt::AltModifier);
     const bool shift = mods.testFlag(Qt::ShiftModifier);
+    const bool ctrl = mods.testFlag(Qt::ControlModifier);
+
+    if (m_navPreset == NavigationPreset::Blender) {
+        if (buttons.testFlag(Qt::MiddleButton) && shift) {
+            m_mode = InteractionMode::Pan;
+            return;
+        }
+        if (buttons.testFlag(Qt::MiddleButton) && ctrl) {
+            m_mode = InteractionMode::Zoom;
+            return;
+        }
+        if (buttons.testFlag(Qt::MiddleButton)) {
+            m_mode = InteractionMode::Orbit;
+            return;
+        }
+    } else if (m_navPreset == NavigationPreset::ZBrush) {
+        if (buttons.testFlag(Qt::RightButton) && alt) {
+            m_mode = InteractionMode::Pan;
+            return;
+        }
+        if (buttons.testFlag(Qt::RightButton) && ctrl) {
+            m_mode = InteractionMode::Zoom;
+            return;
+        }
+        if (buttons.testFlag(Qt::RightButton)) {
+            m_mode = InteractionMode::Orbit;
+            return;
+        }
+    }
 
     if (buttons.testFlag(Qt::MiddleButton) || (buttons.testFlag(Qt::RightButton) && shift)) {
         m_mode = InteractionMode::Pan;

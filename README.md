@@ -2,7 +2,7 @@
 
 SculptForge is an original, standalone Windows desktop 3D sculpting and digital modeling application built with C++20, Qt 6, and DirectX 12.
 
-## Features (Phase 1 – Phase 4)
+## Features (Phase 1 – Phase 5)
 
 - **Multi-SubTool Scene & Transforms:** Add, duplicate, delete, toggle visibility, and numerically transform multiple subtools in one scene.
 - **Brush Families & Alphas:** `Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, and `Paint` (polypaint) with radial/square/noise/custom-image alpha projection, Mirror-X symmetry, and invert stroke.
@@ -11,6 +11,7 @@ SculptForge is an original, standalone Windows desktop 3D sculpting and digital 
 - **Topology & Production:** Watertight Loop **Subdivision Levels** with coarse-to-fine detail propagation, Surface Nets **Voxel Remeshing**, curvature-weighted **Decimation**, non-destructive **Sculpt Layers**, automatic **Box-Atlas UV Unwrapping**, and **Polypaint → PNG Texture Baking** with edge dilation.
 - **Materials, Lighting, Cameras & Still Rendering:** PBR-inspired material presets (`Sculptor Clay`, `Matte Wax`, `Brushed Metal`, `Ceramic Gloss`, `Chalk`) with Roughness/Metallic sliders, studio **Render Presets**, adjustable Key Light azimuth/elevation/intensity, camera snap views & bookmarks, and offscreen D3D12 still-image rendering up to 4K (`Ctrl+R`).
 - **Advanced Creation Systems (Phase 4):** Procedural primitives (`Box`, `Cylinder`, `Torus`, `Cone`, `Capsule`), parallel-transport **Curve Tube** sweeping, **IMM** surface stamping, seeded **Fiber / Hair** generator, mask-respecting **Transpose Pose** rotation, **Keyframe Timeline** animation dock, and a documented **Command / Script Console** (`Ctrl+K`).
+- **ZBrush 2027 Parity & Studio Workflow (Phase 5):** **Polygroups** (`Auto Groups` by normal angle + group from mask), named **Selection Sets**, **Morph Targets** (`Store MT`, `Switch MT`, `Morph` brush `M`), persistent **User Preferences** & **Navigation Presets** (`SculptForge` / `ZBrush` / `Blender`), and a fuzzy **Command Search Palette** (`Ctrl+P`). See [Feature Parity Matrix](docs/feature-matrix.md).
 - **Interchange & Crash-Safe Persistence:** OBJ (with optional vertex colors & `vt` UVs), ASCII/binary STL, ASCII/binary PLY (with RGB vertex colors), OpenUSD ASCII (`.usda`), FBX 7.4 ASCII (`.fbx`), chunk-framed `.sforge` v2 with lossless v1 → v2 migration, atomic `QSaveFile` saves, and automatic crash recovery snapshots.
 
 ## Prerequisites (Windows x64)
@@ -50,7 +51,7 @@ This stages a standalone portable folder at `out/package/SculptForge/` containin
 - **`X` / `L`:** Toggle Mirror X symmetry / LazyMouse stabilizer
 - **`F`:** Frame scene
 - **`Ctrl+R`:** Render still image (HD / Full HD / QHD / 4K PNG/JPG)
-- **`Ctrl+K`:** Open Command / Script Console
+- **`Ctrl+K` / `Ctrl+P`:** Open Command Console / Command Search Palette
 - **`Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`):** Undo / Redo
 - **`Ctrl+N` / `Ctrl+O` / `Ctrl+S`:** New Sphere / Open `.sforge` / Save `.sforge`
 
@@ -61,4 +62,6 @@ This stages a standalone portable folder at `out/package/SculptForge/` containin
 - [Phase 2 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-2.md)
 - [Phase 3 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-3.md)
 - [Phase 4 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-4.md)
+- [Phase 5 Implementation Plan](docs/superpowers/plans/2026-12-08-sculptforge-phase-5.md)
+- [ZBrush 2027 Feature Parity Matrix](docs/feature-matrix.md)
 - [Reference Material](docs/reference-material.md)

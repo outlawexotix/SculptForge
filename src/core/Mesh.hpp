@@ -22,6 +22,7 @@ struct Mesh {
     std::vector<Vec3> colors;
     std::vector<float> masks;
     std::vector<Vec2> uvs;
+    std::vector<std::uint16_t> polygroups;  // Per-triangle group ID
     std::vector<std::uint32_t> indices;
     std::vector<std::vector<std::uint32_t>> adjacency;
     Aabb bounds;

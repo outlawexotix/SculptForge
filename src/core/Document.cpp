@@ -580,6 +580,144 @@ bool Document::blurActiveMask(bool recordUndo) {
     return true;
 }
 
+bool Document::storeMorphTarget() {
+    if (m_subTools.empty() || activeSubTool().mesh.empty()) {
+        return false;
+    }
+    activeSubTool().morphTargetVertices = activeSubTool().mesh.vertices;
+    return true;
+}
+
+bool Document::switchMorphTarget(bool recordUndo) {
+    if (m_subTools.empty()) {
+        return false;
+    }
+    SubTool& active = activeSubTool();
+    if (active.morphTargetVertices.size() != active.mesh.vertices.size()) {
+        return false;
+    }
+
+    std::vector<VertexDelta> deltas;
+    deltas.reserve(active.mesh.vertices.size());
+    for (std::size_t i = 0; i < active.mesh.vertices.size(); ++i) {
+        const Vec3 before = active.mesh.vertices[i];
+        const Vec3 after = active.morphTargetVertices[i];
+        if (before != after && isFinite(after)) {
+            deltas.push_back(VertexDelta{static_cast<std::uint32_t>(i), before, after});
+            active.mesh.vertices[i] = after;
+            active.morphTargetVertices[i] = before;
+        }
+    }
+    if (deltas.empty()) {
+        return false;
+    }
+    recomputeBounds(active.mesh);
+    recomputeNormals(active.mesh);
+    ++active.geometryRevision;
+    ++m_sceneRevision;
+    if (recordUndo) {
+        m_history.push(std::move(deltas), active.id);
+    }
+    return true;
+}
+
+bool Document::saveSelectionSet(std::string name) {
+    if (m_subTools.empty()) {
+        return false;
+    }
+    SubTool& active = activeSubTool();
+    ensureAttributes(active.mesh);
+    SelectionSet set;
+    set.name = name.empty() ? ("Set " + std::to_string(active.selectionSets.size() + 1)) : std::move(name);
+    set.masks = active.mesh.masks;
+    set.morphVertices = active.mesh.vertices;
+    active.selectionSets.push_back(std::move(set));
+    return true;
+}
+
+bool Document::applySelectionSet(std::size_t index, bool recordUndo) {
+    if (m_subTools.empty()) {
+        return false;
+    }
+    SubTool& active = activeSubTool();
+    if (index >= active.selectionSets.size()) {
+        return false;
+    }
+    const SelectionSet& set = active.selectionSets[index];
+    ensureAttributes(active.mesh);
+    if (set.masks.size() != active.mesh.masks.size()) {
+        return false;
+    }
+
+    std::vector<MaskDelta> deltas;
+    for (std::size_t i = 0; i < set.masks.size(); ++i) {
+        if (active.mesh.masks[i] != set.masks[i]) {
+            deltas.push_back(MaskDelta{static_cast<std::uint32_t>(i), active.mesh.masks[i], set.masks[i]});
+            active.mesh.masks[i] = set.masks[i];
+        }
+    }
+    if (deltas.empty()) {
+        return false;
+    }
+    ++active.geometryRevision;
+    ++m_sceneRevision;
+    if (recordUndo) {
+        m_history.pushAction(MaskEditAction{active.id, std::move(deltas)});
+    }
+    return true;
+}
+
+std::uint16_t Document::groupFromActiveMask() {
+    if (m_subTools.empty()) {
+        return 0;
+    }
+    SubTool& active = activeSubTool();
+    const std::uint16_t gid = active.nextPolygroupId++;
+    if (assignPolygroupFromMask(active.mesh, gid) == 0) {
+        return 0;
+    }
+    return gid;
+}
+
+bool Document::isolatePolygroupToMask(std::uint16_t groupId, bool recordUndo) {
+    if (m_subTools.empty()) {
+        return false;
+    }
+    SubTool& active = activeSubTool();
+    ensureAttributes(active.mesh);
+    const std::size_t vCount = active.mesh.vertices.size();
+    std::vector<float> nextMasks(vCount, 1.0f);
+
+    const std::size_t triCount = active.mesh.triangleCount();
+    for (std::size_t t = 0; t < triCount; ++t) {
+        if (active.mesh.polygroups[t] == groupId) {
+            for (int k = 0; k < 3; ++k) {
+                const std::uint32_t vi = active.mesh.indices[t * 3 + k];
+                if (vi < vCount) {
+                    nextMasks[vi] = 0.0f;
+                }
+            }
+        }
+    }
+
+    std::vector<MaskDelta> deltas;
+    for (std::size_t i = 0; i < vCount; ++i) {
+        if (active.mesh.masks[i] != nextMasks[i]) {
+            deltas.push_back(MaskDelta{static_cast<std::uint32_t>(i), active.mesh.masks[i], nextMasks[i]});
+            active.mesh.masks[i] = nextMasks[i];
+        }
+    }
+    if (deltas.empty()) {
+        return false;
+    }
+    ++active.geometryRevision;
+    ++m_sceneRevision;
+    if (recordUndo) {
+        m_history.pushAction(MaskEditAction{active.id, std::move(deltas)});
+    }
+    return true;
+}
+
 Aabb Document::sceneBounds() const noexcept {
     Aabb total;
     for (const SubTool& st : m_subTools) {

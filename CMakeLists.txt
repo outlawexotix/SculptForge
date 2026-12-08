@@ -36,6 +36,8 @@ add_library(SculptForgeCore STATIC
     src/core/PoseRig.cpp
     src/core/CommandRegistry.hpp
     src/core/CommandRegistry.cpp
+    src/core/SelectionSets.hpp
+    src/core/SelectionSets.cpp
     src/core/SculptLayer.hpp
     src/core/SubTool.hpp
     src/core/SubTool.cpp
@@ -209,6 +211,13 @@ if(BUILD_TESTING)
         target_compile_options(command_script_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
     endif()
     add_test(NAME command_script_tests COMMAND command_script_tests)
+
+    add_executable(parity_v5_tests tests/parity_v5_tests.cpp)
+    target_link_libraries(parity_v5_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(parity_v5_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME parity_v5_tests COMMAND parity_v5_tests)
 endif()
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
@@ -281,6 +290,7 @@ qt_add_executable(SculptForge
     WIN32
     src/main.cpp
     src/app/StudioTheme.hpp
+    src/app/UserPreferences.hpp
     src/app/AutosaveManager.hpp
     src/app/AutosaveManager.cpp
     src/app/MainWindow.hpp

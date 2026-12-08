@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/UserPreferences.hpp"
 #include "core/Brush.hpp"
 #include "core/Document.hpp"
 #include "core/MeshPicker.hpp"
@@ -35,6 +36,7 @@ public:
 
     void setBrushSettings(const BrushSettings& settings) noexcept { m_brushSettings = settings; }
     [[nodiscard]] const BrushSettings& brushSettings() const noexcept { return m_brushSettings; }
+    void setNavigationPreset(NavigationPreset preset) noexcept { m_navPreset = preset; }
 
     [[nodiscard]] Camera& camera() noexcept { return m_camera; }
     [[nodiscard]] const Camera& camera() const noexcept { return m_camera; }
@@ -78,6 +80,7 @@ private:
     Document* m_document = nullptr;
     MeshPicker m_picker;
     BrushSettings m_brushSettings;
+    NavigationPreset m_navPreset = NavigationPreset::SculptForge;
     StrokeSession m_strokeSession;
     StrokeInput m_strokeInput;
     QElapsedTimer m_clock;

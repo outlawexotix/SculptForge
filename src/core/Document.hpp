@@ -52,6 +52,12 @@ public:
     bool clearActiveMask(bool recordUndo = true);
     bool invertActiveMask(bool recordUndo = true);
     bool blurActiveMask(bool recordUndo = true);
+    bool storeMorphTarget();
+    bool switchMorphTarget(bool recordUndo = true);
+    bool saveSelectionSet(std::string name);
+    bool applySelectionSet(std::size_t index, bool recordUndo = true);
+    std::uint16_t groupFromActiveMask();
+    bool isolatePolygroupToMask(std::uint16_t groupId, bool recordUndo = true);
 
     [[nodiscard]] Aabb sceneBounds() const noexcept;
 

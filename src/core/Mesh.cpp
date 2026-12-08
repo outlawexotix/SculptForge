@@ -81,6 +81,10 @@ void ensureAttributes(Mesh& mesh) {
     if (mesh.masks.size() != vCount) {
         mesh.masks.resize(vCount, 0.0f);
     }
+    const std::size_t triCount = mesh.triangleCount();
+    if (mesh.polygroups.size() != triCount) {
+        mesh.polygroups.resize(triCount, 0u);
+    }
 }
 
 void rebuildDerivedData(Mesh& mesh) {

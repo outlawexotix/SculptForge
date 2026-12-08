@@ -31,6 +31,7 @@
 #include <QImage>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
@@ -69,6 +70,7 @@ constexpr int kStrengthMaxSlider = 100;
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent),
       m_autosave(m_document, this) {
+    loadUserPreferences();
     setupUi();
     setupMenusAndToolbar();
     setupBrushDock();
@@ -81,6 +83,31 @@ MainWindow::MainWindow(QWidget* parent)
     updateStatusMetrics();
     m_autosave.start(30000);
     QTimer::singleShot(0, this, &MainWindow::checkCrashRecoveryOnStartup);
+}
+
+void MainWindow::loadUserPreferences() {
+    m_preferences = UserPreferences::load();
+    m_brushSettings.pressureSensitivity = m_preferences.pressureStrength;
+    m_brushSettings.pressureAffectsRadius = m_preferences.pressureRadius;
+    m_brushSettings.pressureGamma = m_preferences.pressureGamma;
+    m_brushSettings.tiltRotatesAlpha = m_preferences.tiltAlpha;
+    m_brushSettings.lazyMouse = m_preferences.lazyMouse;
+    m_brushSettings.lazySmoothing = m_preferences.lazySmoothing;
+    m_brushSettings.eraserMode = m_preferences.eraserMode;
+    m_brushSettings.mirrorX = m_preferences.mirrorX;
+}
+
+void MainWindow::saveUserPreferences() const {
+    UserPreferences p = m_preferences;
+    p.pressureStrength = m_brushSettings.pressureSensitivity;
+    p.pressureRadius = m_brushSettings.pressureAffectsRadius;
+    p.pressureGamma = m_brushSettings.pressureGamma;
+    p.tiltAlpha = m_brushSettings.tiltRotatesAlpha;
+    p.lazyMouse = m_brushSettings.lazyMouse;
+    p.lazySmoothing = m_brushSettings.lazySmoothing;
+    p.eraserMode = m_brushSettings.eraserMode;
+    p.mirrorX = m_brushSettings.mirrorX;
+    p.save();
 }
 
 void MainWindow::setupUi() {
@@ -238,10 +265,30 @@ void MainWindow::setupMenusAndToolbar() {
     });
 
     QMenu* toolsMenu = menuBar()->addMenu(tr("&Tools"));
+    QAction* searchAction = toolsMenu->addAction(tr("Command &Search..."));
+    searchAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_P));
+    searchAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(searchAction, &QAction::triggered, this, &MainWindow::openCommandSearch);
+
     QAction* consoleAction = toolsMenu->addAction(tr("&Command Console..."));
     consoleAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_K));
     consoleAction->setShortcutContext(Qt::ApplicationShortcut);
     connect(consoleAction, &QAction::triggered, this, &MainWindow::openCommandConsole);
+
+    toolsMenu->addSeparator();
+    QMenu* navMenu = toolsMenu->addMenu(tr("Navigation Preset"));
+    auto addNavPreset = [&](const QString& label, NavigationPreset preset) {
+        QAction* act = navMenu->addAction(label);
+        connect(act, &QAction::triggered, this, [this, preset, label]() {
+            m_preferences.navPreset = preset;
+            if (m_viewportWindow) m_viewportWindow->setNavigationPreset(preset);
+            saveUserPreferences();
+            statusBar()->showMessage(tr("Navigation preset: %1").arg(label), 3000);
+        });
+    };
+    addNavPreset(tr("SculptForge (Default)"), NavigationPreset::SculptForge);
+    addNavPreset(tr("ZBrush Style"), NavigationPreset::ZBrush);
+    addNavPreset(tr("Blender Style"), NavigationPreset::Blender);
 
     auto* toolbar = addToolBar(tr("Workspace"));
     toolbar->setMovable(false);
@@ -310,6 +357,7 @@ void MainWindow::setupBrushDock() {
     addBrushButton(tr("Pinch"), BrushKind::Pinch, QKeySequence(Qt::Key_6));
     addBrushButton(tr("Flatten"), BrushKind::Flatten, QKeySequence(Qt::Key_7));
     addBrushButton(tr("Move"), BrushKind::Move, QKeySequence(Qt::Key_8));
+    addBrushButton(tr("Morph"), BrushKind::Morph, QKeySequence(Qt::Key_M));
     addBrushButton(tr("Mask"), BrushKind::Mask, QKeySequence(Qt::Key_9));
     addBrushButton(tr("Paint"), BrushKind::Paint, QKeySequence(Qt::Key_0));
     drawBtn->setChecked(true);
@@ -1249,6 +1297,46 @@ void MainWindow::setupInspectorDock() {
     connect(cmdBtn, &QPushButton::clicked, this, &MainWindow::openCommandConsole);
     createRoot->addWidget(cmdBtn);
 
+    // Morph Target & Selection Sets parity controls
+    auto* morphLabel = new QLabel(tr("Morph & Selection Sets"), createPanel);
+    morphLabel->setObjectName(QStringLiteral("SectionLabel"));
+    createRoot->addWidget(morphLabel);
+
+    auto* morphRow = new QHBoxLayout();
+    auto* storeMorphBtn = new QPushButton(tr("Store MT"), createPanel);
+    auto* switchMorphBtn = new QPushButton(tr("Switch MT"), createPanel);
+    connect(storeMorphBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.storeMorphTarget()) {
+            statusBar()->showMessage(tr("Stored Morph Target"), 2500);
+        }
+    });
+    connect(switchMorphBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.switchMorphTarget(true)) {
+            if (m_viewportWindow) m_viewportWindow->syncDocument();
+            updateWindowTitleAndActions();
+        }
+    });
+    morphRow->addWidget(storeMorphBtn);
+    morphRow->addWidget(switchMorphBtn);
+    createRoot->addLayout(morphRow);
+
+    auto* selSetRow = new QHBoxLayout();
+    auto* saveSetBtn = new QPushButton(tr("Save Set"), createPanel);
+    auto* polyGroupBtn = new QPushButton(tr("Auto Groups"), createPanel);
+    connect(saveSetBtn, &QPushButton::clicked, this, [this]() {
+        if (m_document.saveSelectionSet("")) {
+            statusBar()->showMessage(
+                tr("Saved Selection Set (%1 total)").arg(m_document.activeSubTool().selectionSets.size()), 2500);
+        }
+    });
+    connect(polyGroupBtn, &QPushButton::clicked, this, [this]() {
+        const std::uint16_t count = autoPolygroupsByNormalAngle(m_document.mesh(), 40.0f);
+        statusBar()->showMessage(tr("Generated %1 polygroups by normal angle").arg(count), 3000);
+    });
+    selSetRow->addWidget(saveSetBtn);
+    selSetRow->addWidget(polyGroupBtn);
+    createRoot->addLayout(selSetRow);
+
     createRoot->addStretch(1);
     createScroll->setWidget(createPanel);
     tabs->addTab(createScroll, tr("Create"));
@@ -1374,6 +1462,80 @@ void MainWindow::openCommandConsole() {
     dlg.exec();
 }
 
+void MainWindow::openCommandSearch() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Command Search"));
+    dlg.resize(420, 320);
+
+    auto* layout = new QVBoxLayout(&dlg);
+    auto* filterEdit = new QLineEdit(&dlg);
+    filterEdit->setPlaceholderText(tr("Type a command (e.g. remesh, subdivide, unwrap_uvs, set_preset metal)..."));
+    auto* list = new QListWidget(&dlg);
+
+    const QStringList commands{
+        QStringLiteral("subdivide"),
+        QStringLiteral("remesh 40"),
+        QStringLiteral("decimate 0.5"),
+        QStringLiteral("unwrap_uvs"),
+        QStringLiteral("clear_mask"),
+        QStringLiteral("invert_mask"),
+        QStringLiteral("blur_mask"),
+        QStringLiteral("add_primitive box"),
+        QStringLiteral("add_primitive cylinder"),
+        QStringLiteral("add_primitive torus"),
+        QStringLiteral("add_primitive cone"),
+        QStringLiteral("add_primitive capsule"),
+        QStringLiteral("generate_fibers 300 0.4"),
+        QStringLiteral("set_preset clay"),
+        QStringLiteral("set_preset wax"),
+        QStringLiteral("set_preset metal"),
+        QStringLiteral("set_preset ceramic"),
+        QStringLiteral("set_preset silhouette"),
+        QStringLiteral("add_layer Detail"),
+        QStringLiteral("bake_layers"),
+        QStringLiteral("undo"),
+        QStringLiteral("redo"),
+    };
+    list->addItems(commands);
+    if (list->count() > 0) list->setCurrentRow(0);
+
+    connect(filterEdit, &QLineEdit::textChanged, &dlg, [list, commands](const QString& q) {
+        list->clear();
+        for (const QString& cmd : commands) {
+            if (cmd.contains(q, Qt::CaseInsensitive)) {
+                list->addItem(cmd);
+            }
+        }
+        if (list->count() > 0) list->setCurrentRow(0);
+    });
+
+    auto runSelected = [this, &dlg, list, filterEdit]() {
+        const QString cmdText = list->currentItem() ? list->currentItem()->text() : filterEdit->text().trimmed();
+        if (cmdText.isEmpty()) return;
+        CommandEngine engine(m_document, m_materialSettings, m_lightingSettings);
+        const CommandResult res = engine.executeLine(cmdText.toStdString());
+        if (res.sceneChanged && m_viewportWindow) {
+            m_viewportWindow->syncDocument();
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+        }
+        if (res.lookChanged) {
+            applySceneLookToViewport();
+        }
+        statusBar()->showMessage(QString::fromStdString(res.message), 3000);
+        dlg.accept();
+    };
+
+    connect(filterEdit, &QLineEdit::returnPressed, &dlg, runSelected);
+    connect(list, &QListWidget::itemDoubleClicked, &dlg, [runSelected](QListWidgetItem*) { runSelected(); });
+
+    layout->addWidget(filterEdit);
+    layout->addWidget(list, 1);
+    filterEdit->setFocus();
+    dlg.exec();
+}
+
 void MainWindow::applySceneLookToViewport() {
     if (m_roughnessLabel) {
         m_roughnessLabel->setText(QString::number(m_materialSettings.roughness, 'f', 2));
@@ -1493,6 +1655,7 @@ void MainWindow::applyBrushUiToViewport() {
     }
     if (m_viewportWindow) {
         m_viewportWindow->setBrushSettings(m_brushSettings);
+        m_viewportWindow->setNavigationPreset(m_preferences.navPreset);
     }
 }
 
@@ -2068,6 +2231,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
+    saveUserPreferences();
     m_autosave.stop();
     m_autosave.clearRecoverySnapshot();
     if (m_viewportWindow) {

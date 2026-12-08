@@ -21,6 +21,7 @@ enum class BrushKind {
     Pinch,
     Flatten,
     Move,
+    Morph,
     Mask,
     Paint,
 };

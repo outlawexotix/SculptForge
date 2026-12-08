@@ -2,6 +2,7 @@
 
 #include "core/Mesh.hpp"
 #include "core/SculptLayer.hpp"
+#include "core/SelectionSets.hpp"
 #include "core/Transform.hpp"
 
 #include <cstddef>
@@ -33,6 +34,11 @@ struct SubTool {
     std::vector<SculptLayer> layers;
     std::optional<std::size_t> activeLayerIndex;
     std::uint64_t nextLayerId = 1;
+
+    // ZBrush 2027 parity: Morph Target & named Selection Sets
+    std::vector<Vec3> morphTargetVertices;
+    std::vector<SelectionSet> selectionSets;
+    std::uint16_t nextPolygroupId = 1;
 
     std::uint64_t geometryRevision = 1;
     std::uint64_t topologyRevision = 1;

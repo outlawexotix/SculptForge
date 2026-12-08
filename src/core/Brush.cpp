@@ -331,6 +331,15 @@ bool StrokeSession::step(const StrokeSample& sample) {
                 nextPos = v - activeNormal * (signedDist * flatAmt);
                 break;
             }
+            case BrushKind::Morph: {
+                const auto& morphVerts = m_document->activeSubTool().morphTargetVertices;
+                if (i >= morphVerts.size()) {
+                    continue;
+                }
+                const float morphAmt = std::clamp(effW * strength * pressure * 0.65f, 0.0f, 0.85f);
+                nextPos = v + (morphVerts[i] - v) * morphAmt;
+                break;
+            }
             case BrushKind::Move:
             case BrushKind::Mask:
             case BrushKind::Paint:
