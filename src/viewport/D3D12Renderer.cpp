@@ -1,0 +1,748 @@
+#include "viewport/D3D12Renderer.hpp"
+
+#include "line_ps.h"
+#include "line_vs.h"
+#include "mesh_ps.h"
+#include "mesh_vs.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace sculptforge {
+
+namespace {
+
+std::string formatHr(const char* context, HRESULT hr) {
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "%s (HRESULT 0x%08lX)", context, static_cast<unsigned long>(hr));
+    return std::string(buf);
+}
+
+D3D12_HEAP_PROPERTIES uploadHeapProps() noexcept {
+    D3D12_HEAP_PROPERTIES props{};
+    props.Type = D3D12_HEAP_TYPE_UPLOAD;
+    props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+    props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
+    return props;
+}
+
+D3D12_HEAP_PROPERTIES defaultHeapProps() noexcept {
+    D3D12_HEAP_PROPERTIES props{};
+    props.Type = D3D12_HEAP_TYPE_DEFAULT;
+    props.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+    props.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
+    return props;
+}
+
+D3D12_RESOURCE_DESC bufferDesc(std::uint64_t byteSize) noexcept {
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = std::max<std::uint64_t>(1, byteSize);
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_UNKNOWN;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    return desc;
+}
+
+}  // namespace
+
+D3D12Renderer::~D3D12Renderer() {
+    shutdown();
+}
+
+bool D3D12Renderer::initialize(void* nativeWindowHandle,
+                               std::uint32_t width,
+                               std::uint32_t height,
+                               std::string& errorOut) {
+    shutdown();
+
+    auto* hwnd = static_cast<HWND>(nativeWindowHandle);
+    if (!hwnd) {
+        errorOut = "Invalid native window handle for DirectX 12 viewport.";
+        return false;
+    }
+
+    m_width = std::max(1u, width);
+    m_height = std::max(1u, height);
+
+    if (!createDeviceAndQueue(errorOut) ||
+        !createSwapChain(hwnd, m_width, m_height, errorOut) ||
+        !createRenderTargetsAndDepth(m_width, m_height, errorOut) ||
+        !createPipelines(errorOut) ||
+        !createConstantBuffers(errorOut) ||
+        !createGridBuffers(errorOut)) {
+        shutdown();
+        return false;
+    }
+
+    m_initialized = true;
+    return true;
+}
+
+bool D3D12Renderer::createDeviceAndQueue(std::string& errorOut) {
+    UINT dxgiFlags = 0;
+#if defined(_DEBUG)
+    Microsoft::WRL::ComPtr<ID3D12Debug> debugController;
+    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debugController)))) {
+        debugController->EnableDebugLayer();
+        dxgiFlags |= DXGI_CREATE_FACTORY_DEBUG;
+    }
+#endif
+
+    HRESULT hr = CreateDXGIFactory2(dxgiFlags, IID_PPV_ARGS(&m_factory));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create DXGI factory", hr);
+        return false;
+    }
+
+    // Prefer high-performance hardware adapter; fall back to WARP software adapter.
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; m_factory->EnumAdapterByGpuPreference(
+                         i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) !=
+                     DXGI_ERROR_NOT_FOUND;
+         ++i) {
+        DXGI_ADAPTER_DESC1 desc{};
+        adapter->GetDesc1(&desc);
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
+            adapter.Reset();
+            continue;
+        }
+        if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_device)))) {
+            break;
+        }
+        adapter.Reset();
+    }
+
+    if (!m_device) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter> warpAdapter;
+        hr = m_factory->EnumWarpAdapter(IID_PPV_ARGS(&warpAdapter));
+        if (SUCCEEDED(hr)) {
+            hr = D3D12CreateDevice(warpAdapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_device));
+        }
+        if (FAILED(hr) || !m_device) {
+            errorOut = formatHr("Failed to create DirectX 12 device (hardware and WARP unavailable)", hr);
+            return false;
+        }
+    }
+
+    D3D12_COMMAND_QUEUE_DESC queueDesc{};
+    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+    hr = m_device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&m_commandQueue));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create D3D12 command queue", hr);
+        return false;
+    }
+
+    for (std::uint32_t i = 0; i < kFrameCount; ++i) {
+        hr = m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                              IID_PPV_ARGS(&m_commandAllocators[i]));
+        if (FAILED(hr)) {
+            errorOut = formatHr("Failed to create D3D12 command allocator", hr);
+            return false;
+        }
+    }
+
+    hr = m_device->CreateCommandList(0,
+                                     D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                     m_commandAllocators[0].Get(),
+                                     nullptr,
+                                     IID_PPV_ARGS(&m_commandList));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create D3D12 command list", hr);
+        return false;
+    }
+    m_commandList->Close();
+
+    hr = m_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_fence));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create D3D12 fence", hr);
+        return false;
+    }
+    m_fenceValue = 1;
+    m_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!m_fenceEvent) {
+        errorOut = "Failed to create Win32 fence event for D3D12 synchronization.";
+        return false;
+    }
+
+    return true;
+}
+
+bool D3D12Renderer::createSwapChain(HWND hwnd,
+                                    std::uint32_t width,
+                                    std::uint32_t height,
+                                    std::string& errorOut) {
+    DXGI_SWAP_CHAIN_DESC1 scDesc{};
+    scDesc.BufferCount = kFrameCount;
+    scDesc.Width = width;
+    scDesc.Height = height;
+    scDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    scDesc.SampleDesc.Count = 1;
+
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain1;
+    HRESULT hr = m_factory->CreateSwapChainForHwnd(
+        m_commandQueue.Get(), hwnd, &scDesc, nullptr, nullptr, &swapChain1);
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create DXGI swap chain for viewport", hr);
+        return false;
+    }
+
+    m_factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+
+    hr = swapChain1.As(&m_swapChain);
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to query IDXGISwapChain3", hr);
+        return false;
+    }
+    m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
+
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHeapDesc{};
+    rtvHeapDesc.NumDescriptors = kFrameCount;
+    rtvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    hr = m_device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&m_rtvHeap));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create RTV descriptor heap", hr);
+        return false;
+    }
+    m_rtvDescriptorSize = m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+    D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc{};
+    dsvHeapDesc.NumDescriptors = 1;
+    dsvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+    hr = m_device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&m_dsvHeap));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create DSV descriptor heap", hr);
+        return false;
+    }
+
+    return true;
+}
+
+bool D3D12Renderer::createRenderTargetsAndDepth(std::uint32_t width,
+                                                std::uint32_t height,
+                                                std::string& errorOut) {
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    for (std::uint32_t i = 0; i < kFrameCount; ++i) {
+        HRESULT hr = m_swapChain->GetBuffer(i, IID_PPV_ARGS(&m_renderTargets[i]));
+        if (FAILED(hr)) {
+            errorOut = formatHr("Failed to acquire swap-chain back buffer", hr);
+            return false;
+        }
+        m_device->CreateRenderTargetView(m_renderTargets[i].Get(), nullptr, rtvHandle);
+        rtvHandle.ptr += m_rtvDescriptorSize;
+    }
+
+    D3D12_RESOURCE_DESC depthDesc{};
+    depthDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    depthDesc.Width = width;
+    depthDesc.Height = height;
+    depthDesc.DepthOrArraySize = 1;
+    depthDesc.MipLevels = 1;
+    depthDesc.Format = DXGI_FORMAT_D32_FLOAT;
+    depthDesc.SampleDesc.Count = 1;
+    depthDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+    D3D12_CLEAR_VALUE depthClear{};
+    depthClear.Format = DXGI_FORMAT_D32_FLOAT;
+    depthClear.DepthStencil.Depth = 1.0f;
+    depthClear.DepthStencil.Stencil = 0;
+
+    const auto heapProps = defaultHeapProps();
+    HRESULT hr = m_device->CreateCommittedResource(&heapProps,
+                                                   D3D12_HEAP_FLAG_NONE,
+                                                   &depthDesc,
+                                                   D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                                   &depthClear,
+                                                   IID_PPV_ARGS(&m_depthBuffer));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create depth buffer", hr);
+        return false;
+    }
+
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
+    dsvDesc.Format = DXGI_FORMAT_D32_FLOAT;
+    dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    m_device->CreateDepthStencilView(
+        m_depthBuffer.Get(), &dsvDesc, m_dsvHeap->GetCPUDescriptorHandleForHeapStart());
+
+    return true;
+}
+
+bool D3D12Renderer::createPipelines(std::string& errorOut) {
+    D3D12_ROOT_PARAMETER rootParam{};
+    rootParam.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    rootParam.Descriptor.ShaderRegister = 0;
+    rootParam.Descriptor.RegisterSpace = 0;
+    rootParam.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+    D3D12_ROOT_SIGNATURE_DESC rsDesc{};
+    rsDesc.NumParameters = 1;
+    rsDesc.pParameters = &rootParam;
+    rsDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+
+    Microsoft::WRL::ComPtr<ID3DBlob> sigBlob;
+    Microsoft::WRL::ComPtr<ID3DBlob> errBlob;
+    HRESULT hr = D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to serialize D3D12 root signature", hr);
+        return false;
+    }
+
+    hr = m_device->CreateRootSignature(
+        0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&m_rootSignature));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create D3D12 root signature", hr);
+        return false;
+    }
+
+    // Mesh pipeline state (two-sided shading for open meshes, depth test/write enabled).
+    const D3D12_INPUT_ELEMENT_DESC meshLayout[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+    };
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC meshPsoDesc{};
+    meshPsoDesc.InputLayout = {meshLayout, _countof(meshLayout)};
+    meshPsoDesc.pRootSignature = m_rootSignature.Get();
+    meshPsoDesc.VS = {g_meshVs, sizeof(g_meshVs)};
+    meshPsoDesc.PS = {g_meshPs, sizeof(g_meshPs)};
+
+    meshPsoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    meshPsoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    meshPsoDesc.RasterizerState.FrontCounterClockwise = TRUE;
+    meshPsoDesc.RasterizerState.DepthClipEnable = TRUE;
+
+    meshPsoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+
+    meshPsoDesc.DepthStencilState.DepthEnable = TRUE;
+    meshPsoDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    meshPsoDesc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+
+    meshPsoDesc.SampleMask = UINT_MAX;
+    meshPsoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    meshPsoDesc.NumRenderTargets = 1;
+    meshPsoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    meshPsoDesc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    meshPsoDesc.SampleDesc.Count = 1;
+
+    hr = m_device->CreateGraphicsPipelineState(&meshPsoDesc, IID_PPV_ARGS(&m_meshPso));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create mesh pipeline state", hr);
+        return false;
+    }
+
+    // Grid / axis line pipeline state.
+    const D3D12_INPUT_ELEMENT_DESC lineLayout[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+    };
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC linePsoDesc = meshPsoDesc;
+    linePsoDesc.InputLayout = {lineLayout, _countof(lineLayout)};
+    linePsoDesc.VS = {g_lineVs, sizeof(g_lineVs)};
+    linePsoDesc.PS = {g_linePs, sizeof(g_linePs)};
+    linePsoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+    linePsoDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+
+    hr = m_device->CreateGraphicsPipelineState(&linePsoDesc, IID_PPV_ARGS(&m_linePso));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create line pipeline state", hr);
+        return false;
+    }
+
+    return true;
+}
+
+bool D3D12Renderer::createConstantBuffers(std::string& errorOut) {
+    const auto heapProps = uploadHeapProps();
+    const auto desc = bufferDesc(sizeof(FrameConstants) * kFrameCount);
+    HRESULT hr = m_device->CreateCommittedResource(&heapProps,
+                                                   D3D12_HEAP_FLAG_NONE,
+                                                   &desc,
+                                                   D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                   nullptr,
+                                                   IID_PPV_ARGS(&m_constantBuffer));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create frame constant buffer", hr);
+        return false;
+    }
+
+    D3D12_RANGE readRange{0, 0};
+    hr = m_constantBuffer->Map(0, &readRange, reinterpret_cast<void**>(&m_constantBufferMapped));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to map frame constant buffer", hr);
+        return false;
+    }
+    return true;
+}
+
+bool D3D12Renderer::createGridBuffers(std::string& errorOut) {
+    std::vector<LineVertex> verts;
+    constexpr int kHalfExtent = 6;
+    constexpr float kStep = 0.5f;
+    constexpr float kY = 0.0f;
+
+    auto pushLine = [&](float x0, float y0, float z0, float x1, float y1, float z1,
+                        float r, float g, float b) {
+        verts.push_back(LineVertex{x0, y0, z0, r, g, b, 1.0f});
+        verts.push_back(LineVertex{x1, y1, z1, r, g, b, 1.0f});
+    };
+
+    const float extent = static_cast<float>(kHalfExtent) * kStep;
+    for (int i = -kHalfExtent; i <= kHalfExtent; ++i) {
+        const float coord = static_cast<float>(i) * kStep;
+        const bool major = (i % 2 == 0);
+        const float c = major ? 0.21f : 0.145f;
+
+        if (i == 0) {
+            // X-axis (muted warm red) and Z-axis (muted cobalt)
+            pushLine(-extent, kY, 0.0f, extent, kY, 0.0f, 0.52f, 0.22f, 0.24f);
+            pushLine(0.0f, kY, -extent, 0.0f, kY, extent, 0.22f, 0.36f, 0.56f);
+        } else {
+            pushLine(-extent, kY, coord, extent, kY, coord, c, c, c + 0.015f);
+            pushLine(coord, kY, -extent, coord, kY, extent, c, c, c + 0.015f);
+        }
+    }
+
+    m_gridVertexCount = static_cast<std::uint32_t>(verts.size());
+    const std::uint64_t byteSize = verts.size() * sizeof(LineVertex);
+
+    const auto heapProps = uploadHeapProps();
+    const auto desc = bufferDesc(byteSize);
+    HRESULT hr = m_device->CreateCommittedResource(&heapProps,
+                                                   D3D12_HEAP_FLAG_NONE,
+                                                   &desc,
+                                                   D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                   nullptr,
+                                                   IID_PPV_ARGS(&m_gridVertexBuffer));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create grid vertex buffer", hr);
+        return false;
+    }
+
+    void* mapped = nullptr;
+    D3D12_RANGE readRange{0, 0};
+    hr = m_gridVertexBuffer->Map(0, &readRange, &mapped);
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to map grid vertex buffer", hr);
+        return false;
+    }
+    std::memcpy(mapped, verts.data(), static_cast<std::size_t>(byteSize));
+    m_gridVertexBuffer->Unmap(0, nullptr);
+
+    m_gridVbView.BufferLocation = m_gridVertexBuffer->GetGPUVirtualAddress();
+    m_gridVbView.SizeInBytes = static_cast<UINT>(byteSize);
+    m_gridVbView.StrideInBytes = sizeof(LineVertex);
+    return true;
+}
+
+void D3D12Renderer::resize(std::uint32_t width, std::uint32_t height) {
+    if (!m_initialized || !m_swapChain) {
+        return;
+    }
+    width = std::max(1u, width);
+    height = std::max(1u, height);
+    if (width == m_width && height == m_height) {
+        return;
+    }
+
+    waitForGpu();
+    releaseRenderTargets();
+
+    HRESULT hr = m_swapChain->ResizeBuffers(
+        kFrameCount, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, 0);
+    if (FAILED(hr)) {
+        return;
+    }
+
+    m_width = width;
+    m_height = height;
+    m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
+
+    std::string ignoredError;
+    createRenderTargetsAndDepth(m_width, m_height, ignoredError);
+}
+
+bool D3D12Renderer::uploadMesh(const Mesh& mesh) {
+    if (!m_initialized || !m_device) {
+        return false;
+    }
+    waitForGpu();
+
+    if (mesh.empty()) {
+        m_meshIndexCount = 0;
+        return true;
+    }
+
+    const std::size_t vCount = mesh.vertices.size();
+    if (vCount > m_meshVertexCapacity || !m_meshVertexBuffer) {
+        if (m_meshVertexBuffer && m_meshVertexMapped) {
+            m_meshVertexBuffer->Unmap(0, nullptr);
+            m_meshVertexMapped = nullptr;
+        }
+        m_meshVertexBuffer.Reset();
+
+        const std::size_t newCap = std::max(vCount, m_meshVertexCapacity + m_meshVertexCapacity / 4);
+        const auto heapProps = uploadHeapProps();
+        const auto vbDesc = bufferDesc(newCap * sizeof(MeshVertex));
+        HRESULT hr = m_device->CreateCommittedResource(&heapProps,
+                                                       D3D12_HEAP_FLAG_NONE,
+                                                       &vbDesc,
+                                                       D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                       nullptr,
+                                                       IID_PPV_ARGS(&m_meshVertexBuffer));
+        if (FAILED(hr)) {
+            m_meshVertexCapacity = 0;
+            return false;
+        }
+
+        D3D12_RANGE readRange{0, 0};
+        hr = m_meshVertexBuffer->Map(0, &readRange, reinterpret_cast<void**>(&m_meshVertexMapped));
+        if (FAILED(hr)) {
+            m_meshVertexBuffer.Reset();
+            m_meshVertexCapacity = 0;
+            return false;
+        }
+        m_meshVertexCapacity = newCap;
+    }
+
+    for (std::size_t i = 0; i < vCount; ++i) {
+        const Vec3& p = mesh.vertices[i];
+        const Vec3 n = (i < mesh.normals.size()) ? mesh.normals[i] : Vec3{0.0f, 1.0f, 0.0f};
+        m_meshVertexMapped[i] = MeshVertex{p.x, p.y, p.z, n.x, n.y, n.z};
+    }
+
+    m_meshVbView.BufferLocation = m_meshVertexBuffer->GetGPUVirtualAddress();
+    m_meshVbView.SizeInBytes = static_cast<UINT>(vCount * sizeof(MeshVertex));
+    m_meshVbView.StrideInBytes = sizeof(MeshVertex);
+
+    // Index buffer
+    m_meshIndexBuffer.Reset();
+    const std::uint64_t ibByteSize = mesh.indices.size() * sizeof(std::uint32_t);
+    const auto heapProps = uploadHeapProps();
+    const auto ibDesc = bufferDesc(ibByteSize);
+    HRESULT hr = m_device->CreateCommittedResource(&heapProps,
+                                                   D3D12_HEAP_FLAG_NONE,
+                                                   &ibDesc,
+                                                   D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                   nullptr,
+                                                   IID_PPV_ARGS(&m_meshIndexBuffer));
+    if (FAILED(hr)) {
+        m_meshIndexCount = 0;
+        return false;
+    }
+
+    void* ibMapped = nullptr;
+    D3D12_RANGE readRange{0, 0};
+    hr = m_meshIndexBuffer->Map(0, &readRange, &ibMapped);
+    if (FAILED(hr)) {
+        m_meshIndexBuffer.Reset();
+        m_meshIndexCount = 0;
+        return false;
+    }
+    std::memcpy(ibMapped, mesh.indices.data(), static_cast<std::size_t>(ibByteSize));
+    m_meshIndexBuffer->Unmap(0, nullptr);
+
+    m_meshIbView.BufferLocation = m_meshIndexBuffer->GetGPUVirtualAddress();
+    m_meshIbView.SizeInBytes = static_cast<UINT>(ibByteSize);
+    m_meshIbView.Format = DXGI_FORMAT_R32_UINT;
+    m_meshIndexCount = static_cast<std::uint32_t>(mesh.indices.size());
+    return true;
+}
+
+bool D3D12Renderer::updateVertices(const Mesh& mesh) {
+    if (!m_initialized) {
+        return false;
+    }
+    if (mesh.vertices.size() > m_meshVertexCapacity || !m_meshVertexMapped) {
+        return uploadMesh(mesh);
+    }
+
+    waitForGpu();
+    const std::size_t vCount = mesh.vertices.size();
+    for (std::size_t i = 0; i < vCount; ++i) {
+        const Vec3& p = mesh.vertices[i];
+        const Vec3 n = (i < mesh.normals.size()) ? mesh.normals[i] : Vec3{0.0f, 1.0f, 0.0f};
+        m_meshVertexMapped[i] = MeshVertex{p.x, p.y, p.z, n.x, n.y, n.z};
+    }
+    m_meshVbView.SizeInBytes = static_cast<UINT>(vCount * sizeof(MeshVertex));
+    return true;
+}
+
+bool D3D12Renderer::render(const Camera& camera) {
+    if (!m_initialized || !m_swapChain || !m_renderTargets[m_frameIndex]) {
+        return false;
+    }
+
+    // Update frame constants.
+    FrameConstants constants{};
+    constants.viewProj = camera.viewProjectionMatrix().m;
+    const Vec3 eye = camera.position();
+    constants.cameraPos = {eye.x, eye.y, eye.z, 1.0f};
+    const Vec3 keyDir = normalizedOrZero(Vec3{0.55f, 0.78f, 0.62f});
+    constants.keyLightDir = {keyDir.x, keyDir.y, keyDir.z, 0.0f};
+    // Warm neutral sculptor's clay base color
+    constants.baseColor = {0.72f, 0.69f, 0.65f, 1.0f};
+
+    std::memcpy(m_constantBufferMapped + m_frameIndex * sizeof(FrameConstants),
+                &constants,
+                sizeof(FrameConstants));
+
+    auto& allocator = m_commandAllocators[m_frameIndex];
+    if (FAILED(allocator->Reset())) {
+        return false;
+    }
+    if (FAILED(m_commandList->Reset(allocator.Get(), m_meshPso.Get()))) {
+        return false;
+    }
+
+    D3D12_RESOURCE_BARRIER toRt{};
+    toRt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toRt.Transition.pResource = m_renderTargets[m_frameIndex].Get();
+    toRt.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+    toRt.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    toRt.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    m_commandList->ResourceBarrier(1, &toRt);
+
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = m_rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    rtvHandle.ptr += static_cast<SIZE_T>(m_frameIndex) * m_rtvDescriptorSize;
+    D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = m_dsvHeap->GetCPUDescriptorHandleForHeapStart();
+
+    // Deep deliberate monochrome studio charcoal (#14161a)
+    constexpr float kClearColor[4] = {0.078f, 0.086f, 0.102f, 1.0f};
+    m_commandList->ClearRenderTargetView(rtvHandle, kClearColor, 0, nullptr);
+    m_commandList->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    m_commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, &dsvHandle);
+
+    D3D12_VIEWPORT viewport{};
+    viewport.Width = static_cast<float>(m_width);
+    viewport.Height = static_cast<float>(m_height);
+    viewport.MinDepth = 0.0f;
+    viewport.MaxDepth = 1.0f;
+    D3D12_RECT scissor{0, 0, static_cast<LONG>(m_width), static_cast<LONG>(m_height)};
+    m_commandList->RSSetViewports(1, &viewport);
+    m_commandList->RSSetScissorRects(1, &scissor);
+
+    m_commandList->SetGraphicsRootSignature(m_rootSignature.Get());
+    const D3D12_GPU_VIRTUAL_ADDRESS cbAddr =
+        m_constantBuffer->GetGPUVirtualAddress() + m_frameIndex * sizeof(FrameConstants);
+    m_commandList->SetGraphicsRootConstantBufferView(0, cbAddr);
+
+    // Draw ground grid first.
+    if (m_gridVertexCount > 0) {
+        m_commandList->SetPipelineState(m_linePso.Get());
+        m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
+        m_commandList->IASetVertexBuffers(0, 1, &m_gridVbView);
+        m_commandList->DrawInstanced(m_gridVertexCount, 1, 0, 0);
+    }
+
+    // Draw sculpted mesh.
+    if (m_meshIndexCount > 0 && m_meshVertexBuffer && m_meshIndexBuffer) {
+        m_commandList->SetPipelineState(m_meshPso.Get());
+        m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        m_commandList->IASetVertexBuffers(0, 1, &m_meshVbView);
+        m_commandList->IASetIndexBuffer(&m_meshIbView);
+        m_commandList->DrawIndexedInstanced(m_meshIndexCount, 1, 0, 0, 0);
+    }
+
+    D3D12_RESOURCE_BARRIER toPresent{};
+    toPresent.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toPresent.Transition.pResource = m_renderTargets[m_frameIndex].Get();
+    toPresent.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    toPresent.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+    toPresent.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    m_commandList->ResourceBarrier(1, &toPresent);
+
+    if (FAILED(m_commandList->Close())) {
+        return false;
+    }
+
+    ID3D12CommandList* lists[] = {m_commandList.Get()};
+    m_commandQueue->ExecuteCommandLists(1, lists);
+
+    HRESULT hr = m_swapChain->Present(1, 0);
+    if (FAILED(hr)) {
+        return false;
+    }
+
+    waitForGpu();
+    m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
+    return true;
+}
+
+void D3D12Renderer::waitForGpu() {
+    if (!m_commandQueue || !m_fence || !m_fenceEvent) {
+        return;
+    }
+    const std::uint64_t signalValue = m_fenceValue++;
+    if (SUCCEEDED(m_commandQueue->Signal(m_fence.Get(), signalValue))) {
+        if (m_fence->GetCompletedValue() < signalValue) {
+            m_fence->SetEventOnCompletion(signalValue, m_fenceEvent);
+            WaitForSingleObject(m_fenceEvent, INFINITE);
+        }
+    }
+}
+
+void D3D12Renderer::releaseRenderTargets() {
+    for (auto& rt : m_renderTargets) {
+        rt.Reset();
+    }
+    m_depthBuffer.Reset();
+}
+
+void D3D12Renderer::shutdown() {
+    if (m_initialized) {
+        waitForGpu();
+    }
+
+    if (m_meshVertexBuffer && m_meshVertexMapped) {
+        m_meshVertexBuffer->Unmap(0, nullptr);
+        m_meshVertexMapped = nullptr;
+    }
+    m_meshVertexBuffer.Reset();
+    m_meshVertexCapacity = 0;
+    m_meshIndexBuffer.Reset();
+    m_meshIndexCount = 0;
+
+    m_gridVertexBuffer.Reset();
+    m_gridVertexCount = 0;
+
+    if (m_constantBuffer && m_constantBufferMapped) {
+        m_constantBuffer->Unmap(0, nullptr);
+        m_constantBufferMapped = nullptr;
+    }
+    m_constantBuffer.Reset();
+
+    m_linePso.Reset();
+    m_meshPso.Reset();
+    m_rootSignature.Reset();
+
+    releaseRenderTargets();
+    m_dsvHeap.Reset();
+    m_rtvHeap.Reset();
+    m_swapChain.Reset();
+
+    m_commandList.Reset();
+    for (auto& alloc : m_commandAllocators) {
+        alloc.Reset();
+    }
+    m_fence.Reset();
+    if (m_fenceEvent) {
+        CloseHandle(m_fenceEvent);
+        m_fenceEvent = nullptr;
+    }
+    m_commandQueue.Reset();
+    m_device.Reset();
+    m_factory.Reset();
+    m_initialized = false;
+}
+
+}  // namespace sculptforge

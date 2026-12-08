@@ -67,4 +67,4 @@ See [reference-material.md](reference-material.md) for the sourced feature inven
 
 ## Approval checkpoint
 
-This document is a proposal. After approval, the implementation plan should break Phase 1 into small, reviewable tasks, then start the first native Windows build.
+Phase 1 is approved and broken into reviewable tasks in [Phase 1 implementation plan](superpowers/plans/2026-12-08-sculptforge-phase-1.md). (`vcpkg` is deferred until Phase 2+ introduces third-party libraries beyond Qt 6 and the Windows SDK.)

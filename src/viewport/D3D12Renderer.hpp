@@ -1,0 +1,115 @@
+#pragma once
+
+#include "viewport/IRenderer.hpp"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <cstdint>
+#include <string>
+
+namespace sculptforge {
+
+class D3D12Renderer final : public IRenderer {
+public:
+    D3D12Renderer() = default;
+    ~D3D12Renderer() override;
+
+    D3D12Renderer(const D3D12Renderer&) = delete;
+    D3D12Renderer& operator=(const D3D12Renderer&) = delete;
+
+    bool initialize(void* nativeWindowHandle,
+                    std::uint32_t width,
+                    std::uint32_t height,
+                    std::string& errorOut) override;
+    void resize(std::uint32_t width, std::uint32_t height) override;
+    bool uploadMesh(const Mesh& mesh) override;
+    bool updateVertices(const Mesh& mesh) override;
+    bool render(const Camera& camera) override;
+    void shutdown() override;
+
+private:
+    static constexpr std::uint32_t kFrameCount = 2;
+
+    struct MeshVertex {
+        float px, py, pz;
+        float nx, ny, nz;
+    };
+
+    struct LineVertex {
+        float px, py, pz;
+        float r, g, b, a;
+    };
+
+    struct FrameConstants {
+        std::array<float, 16> viewProj{};
+        std::array<float, 4> cameraPos{};
+        std::array<float, 4> keyLightDir{};
+        std::array<float, 4> baseColor{};
+        std::array<float, 36> padding{};
+    };
+    static_assert(sizeof(FrameConstants) == 256);
+
+    bool createDeviceAndQueue(std::string& errorOut);
+    bool createSwapChain(HWND hwnd, std::uint32_t width, std::uint32_t height, std::string& errorOut);
+    bool createRenderTargetsAndDepth(std::uint32_t width, std::uint32_t height, std::string& errorOut);
+    bool createPipelines(std::string& errorOut);
+    bool createConstantBuffers(std::string& errorOut);
+    bool createGridBuffers(std::string& errorOut);
+    void waitForGpu();
+    void releaseRenderTargets();
+
+    bool m_initialized = false;
+    std::uint32_t m_width = 1;
+    std::uint32_t m_height = 1;
+    std::uint32_t m_frameIndex = 0;
+
+    Microsoft::WRL::ComPtr<IDXGIFactory6> m_factory;
+    Microsoft::WRL::ComPtr<ID3D12Device> m_device;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_commandQueue;
+    Microsoft::WRL::ComPtr<IDXGISwapChain3> m_swapChain;
+
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_rtvHeap;
+    std::uint32_t m_rtvDescriptorSize = 0;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_renderTargets[kFrameCount];
+
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_dsvHeap;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_depthBuffer;
+
+    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> m_commandAllocators[kFrameCount];
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> m_commandList;
+
+    Microsoft::WRL::ComPtr<ID3D12Fence> m_fence;
+    std::uint64_t m_fenceValue = 0;
+    HANDLE m_fenceEvent = nullptr;
+
+    Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_meshPso;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_linePso;
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_constantBuffer;
+    std::uint8_t* m_constantBufferMapped = nullptr;
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_gridVertexBuffer;
+    D3D12_VERTEX_BUFFER_VIEW m_gridVbView{};
+    std::uint32_t m_gridVertexCount = 0;
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_meshVertexBuffer;
+    MeshVertex* m_meshVertexMapped = nullptr;
+    std::size_t m_meshVertexCapacity = 0;
+    D3D12_VERTEX_BUFFER_VIEW m_meshVbView{};
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_meshIndexBuffer;
+    D3D12_INDEX_BUFFER_VIEW m_meshIbView{};
+    std::uint32_t m_meshIndexCount = 0;
+};
+
+}  // namespace sculptforge

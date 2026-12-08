@@ -1,0 +1,230 @@
+cmake_minimum_required(VERSION 3.28)
+
+project(SculptForge
+    VERSION 0.1.0
+    DESCRIPTION "Standalone Windows desktop 3D sculpting application"
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(CTest)
+
+add_library(SculptForgeCore STATIC
+    src/core/Vec3.hpp
+    src/core/Mesh.hpp
+    src/core/Mesh.cpp
+    src/core/MeshTopology.hpp
+    src/core/MeshTopology.cpp
+    src/core/MeshPicker.hpp
+    src/core/MeshPicker.cpp
+    src/core/Brush.hpp
+    src/core/Brush.cpp
+    src/core/UndoHistory.hpp
+    src/core/UndoHistory.cpp
+    src/core/Document.hpp
+    src/core/Document.cpp
+)
+
+target_include_directories(SculptForgeCore
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+if(MSVC)
+    target_compile_options(SculptForgeCore PRIVATE
+        /W4
+        /permissive-
+        /utf-8
+        /Zc:__cplusplus
+    )
+endif()
+
+add_library(SculptForgeIO STATIC
+    src/io/IoResult.hpp
+    src/io/ObjIO.hpp
+    src/io/ObjIO.cpp
+    src/io/StlIO.hpp
+    src/io/StlIO.cpp
+    src/io/SforgeProjectIO.hpp
+    src/io/SforgeProjectIO.cpp
+)
+
+target_link_libraries(SculptForgeIO PUBLIC SculptForgeCore)
+
+if(MSVC)
+    target_compile_options(SculptForgeIO PRIVATE
+        /W4
+        /permissive-
+        /utf-8
+        /Zc:__cplusplus
+    )
+endif()
+
+if(BUILD_TESTING)
+    add_executable(core_tests tests/core_tests.cpp)
+    target_link_libraries(core_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(core_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME core_tests COMMAND core_tests)
+
+    add_executable(brush_tests tests/brush_tests.cpp)
+    target_link_libraries(brush_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(brush_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME brush_tests COMMAND brush_tests)
+
+    add_executable(io_tests tests/io_tests.cpp)
+    target_link_libraries(io_tests PRIVATE SculptForgeIO)
+    if(MSVC)
+        target_compile_options(io_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME io_tests COMMAND io_tests)
+endif()
+
+find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
+qt_standard_project_setup()
+
+# Build-time HLSL shader compilation (prefer DXC SM 6.0, fallback to FXC SM 5.1)
+set(SCULPTFORGE_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/viewport/shaders/mesh.hlsl")
+set(SCULPTFORGE_SHADER_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders")
+file(MAKE_DIRECTORY "${SCULPTFORGE_SHADER_GEN_DIR}")
+
+find_program(DXC_EXECUTABLE
+    NAMES dxc
+    HINTS
+        "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64"
+        "$ENV{WindowsSdkDir}bin/$ENV{WindowsSDKVersion}x64"
+)
+find_program(FXC_EXECUTABLE
+    NAMES fxc
+    HINTS
+        "C:/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64"
+        "$ENV{WindowsSdkDir}bin/$ENV{WindowsSDKVersion}x64"
+)
+
+if(NOT DXC_EXECUTABLE AND NOT FXC_EXECUTABLE)
+    message(FATAL_ERROR "Neither dxc.exe nor fxc.exe was found in the Windows SDK.")
+endif()
+
+function(sculptforge_compile_shader ENTRY PROFILE VAR_NAME OUT_HEADER)
+    if(DXC_EXECUTABLE)
+        add_custom_command(
+            OUTPUT "${OUT_HEADER}"
+            COMMAND "${DXC_EXECUTABLE}"
+                -nologo
+                -T "${PROFILE}_6_0"
+                -E "${ENTRY}"
+                -Vn "${VAR_NAME}"
+                -Fh "${OUT_HEADER}"
+                "${SCULPTFORGE_SHADER_SRC}"
+            DEPENDS "${SCULPTFORGE_SHADER_SRC}"
+            COMMENT "Compiling HLSL ${ENTRY} (${PROFILE}_6_0) via DXC"
+        )
+    else()
+        add_custom_command(
+            OUTPUT "${OUT_HEADER}"
+            COMMAND "${FXC_EXECUTABLE}"
+                /nologo
+                /T "${PROFILE}_5_1"
+                /E "${ENTRY}"
+                /Vn "${VAR_NAME}"
+                /Fh "${OUT_HEADER}"
+                "${SCULPTFORGE_SHADER_SRC}"
+            DEPENDS "${SCULPTFORGE_SHADER_SRC}"
+            COMMENT "Compiling HLSL ${ENTRY} (${PROFILE}_5_1) via FXC"
+        )
+    endif()
+endfunction()
+
+set(SCULPTFORGE_SHADER_HEADERS
+    "${SCULPTFORGE_SHADER_GEN_DIR}/mesh_vs.h"
+    "${SCULPTFORGE_SHADER_GEN_DIR}/mesh_ps.h"
+    "${SCULPTFORGE_SHADER_GEN_DIR}/line_vs.h"
+    "${SCULPTFORGE_SHADER_GEN_DIR}/line_ps.h"
+)
+sculptforge_compile_shader(VSMesh vs g_meshVs "${SCULPTFORGE_SHADER_GEN_DIR}/mesh_vs.h")
+sculptforge_compile_shader(PSMesh ps g_meshPs "${SCULPTFORGE_SHADER_GEN_DIR}/mesh_ps.h")
+sculptforge_compile_shader(VSLine vs g_lineVs "${SCULPTFORGE_SHADER_GEN_DIR}/line_vs.h")
+sculptforge_compile_shader(PSLine ps g_linePs "${SCULPTFORGE_SHADER_GEN_DIR}/line_ps.h")
+
+qt_add_executable(SculptForge
+    WIN32
+    src/main.cpp
+    src/app/StudioTheme.hpp
+    src/app/MainWindow.hpp
+    src/app/MainWindow.cpp
+    src/viewport/Camera.hpp
+    src/viewport/Camera.cpp
+    src/viewport/IRenderer.hpp
+    src/viewport/D3D12Renderer.hpp
+    src/viewport/D3D12Renderer.cpp
+    src/viewport/ViewportWindow.hpp
+    src/viewport/ViewportWindow.cpp
+    src/viewport/StrokeInput.hpp
+    src/viewport/StrokeInput.cpp
+    ${SCULPTFORGE_SHADER_HEADERS}
+)
+
+target_include_directories(SculptForge
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${SCULPTFORGE_SHADER_GEN_DIR}
+)
+
+target_link_libraries(SculptForge
+    PRIVATE
+        SculptForgeCore
+        SculptForgeIO
+        Qt6::Widgets
+        d3d12
+        dxgi
+)
+
+if(MSVC)
+    target_compile_options(SculptForge PRIVATE
+        /W4
+        /permissive-
+        /utf-8
+        /Zc:__cplusplus
+    )
+    set_target_properties(SculptForge PROPERTIES
+        VS_DEBUGGER_ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>;%PATH%"
+    )
+endif()
+
+if(WIN32)
+    find_program(WINDEPLOYQT_EXECUTABLE
+        NAMES windeployqt
+        HINTS "${CMAKE_PREFIX_PATH}/bin" "${Qt6_DIR}/../../../bin"
+    )
+    if(WINDEPLOYQT_EXECUTABLE)
+        add_custom_command(TARGET SculptForge POST_BUILD
+            COMMAND "${WINDEPLOYQT_EXECUTABLE}"
+                "$<IF:$<CONFIG:Debug>,--debug,--release>"
+                --no-translations
+                --no-opengl-sw
+                --no-system-d3d-compiler
+                --no-compiler-runtime
+                "$<TARGET_FILE:SculptForge>"
+            COMMENT "Deploying Qt runtime for $<CONFIG>"
+        )
+
+        get_filename_component(QT_ROOT_DIR "${CMAKE_PREFIX_PATH}/../.." ABSOLUTE)
+        add_custom_target(package_windows
+            COMMAND "${CMAKE_COMMAND}"
+                "-DSCULPTFORGE_EXE=$<TARGET_FILE:SculptForge>"
+                "-DWINDEPLOYQT_EXECUTABLE=${WINDEPLOYQT_EXECUTABLE}"
+                "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                "-DQT_ROOT_DIR=${QT_ROOT_DIR}"
+                "-DSTAGE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/out/package/SculptForge"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PackageWindows.cmake"
+            DEPENDS SculptForge
+            COMMENT "Staging portable Windows release folder in out/package/SculptForge"
+        )
+    endif()
+endif()
