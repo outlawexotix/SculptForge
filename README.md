@@ -1,6 +1,19 @@
 # SculptForge
 
-SculptForge is an original, standalone Windows desktop 3D sculpting and digital modeling application built with C++20, Qt 6, and DirectX 12.
+![SculptForge — Windows 3D sculpting studio](docs/assets/sculptforge-banner.png)
+
+SculptForge is an original native Windows 3D sculpting studio built with C++20, Qt 6, and DirectX 12. It brings brush sculpting, scene organization, modeling tools, materials, lighting, and project interchange into a focused desktop workflow.
+
+## Download and install
+
+Download **SculptForge 0.1.0 for Windows x64** from the [latest release](https://github.com/outlawexotix/SculptForge/releases/latest). Run `SculptForge-Setup-0.1.0-x64.exe` and follow the setup prompts. The installer can add Start Menu and Desktop shortcuts and associate `.sforge` project files with SculptForge. The Visual C++ x64 runtime is included in the installer package.
+
+Windows x64 is required. The first public release is unsigned, so Windows may show a publisher warning before installation.
+
+### Release 0.1.0
+
+- [Download the Windows x64 installer](https://github.com/outlawexotix/SculptForge/releases/latest/download/SculptForge-Setup-0.1.0-x64.exe)
+- [Release notes and checksums](https://github.com/outlawexotix/SculptForge/releases/tag/v0.1.0)
 
 ## Features (Phase 1 – Phase 5)
 
@@ -30,19 +43,19 @@ cmake --build --preset release
 ctest --preset debug
 ```
 
-## Portable Windows Package & Windows Installer
+## Build from source
 
 ```powershell
 cmake --build --preset release --target package_windows
 cmake --build --preset release --target installer_windows
 ```
 
-- `package_windows` stages a standalone portable folder at `out/package/SculptForge/` containing `SculptForge.exe`, dynamically linked Qt 6 libraries/plugins, Qt LGPLv3 notices, and the official Microsoft Visual C++ Redistributable x64 installer under `prerequisites/`.
-- `installer_windows` compiles a compressed Windows x64 setup executable at `out/installer/SculptForge-Setup-<version>-x64.exe` (via Inno Setup 6/7) with Start Menu/Desktop shortcuts, `.sforge` file association, Add/Remove Programs uninstaller, and generates `out/installer/update-manifest.json` with its SHA-256 checksum for **Help → Check for Updates...** live updates.
+- `package_windows` stages a portable folder in `out/package/SculptForge/` with the app, Qt runtime, license notices, and Visual C++ Redistributable installer.
+- `installer_windows` creates the Windows x64 installer in `out/installer/` and generates the update manifest used by **Help → Check for Updates...**.
 
 ## Sculpting workspace
 
-The canvas takes the remaining space as the window resizes. Drag the divider to change the width of the tool panel or toggle it from **View → Tool Panel**. The panel groups tools into **Sculpt**, **Scene**, **Look**, and **Create**, and each page scrolls when its controls need more room. **Timeline** opens the animation controls from the command bar.
+The canvas fills the window. Floating controls group tools into **Sculpt**, **Scene**, **Look**, and **Create**. **Timeline** opens the animation controls from the command bar.
 
 The strip under the canvas shows the active brush, live size and strength, and Mirror X. Click the brush name to open the radial menu. The menu uses translucent surfaces and perspective rings that follow the pointer while the brush targets stay fixed. Undo and redo are disabled when there is no matching history.
 
