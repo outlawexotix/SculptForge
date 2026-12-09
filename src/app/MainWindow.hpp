@@ -142,6 +142,7 @@ private:
     QPushButton* m_paintColorBtn = nullptr;
 
     QListWidget* m_subToolList = nullptr;
+    QComboBox* m_selectionSetCombo = nullptr;
     QDoubleSpinBox* m_posSpin[3] = {nullptr, nullptr, nullptr};
     QDoubleSpinBox* m_rotSpin[3] = {nullptr, nullptr, nullptr};
     QDoubleSpinBox* m_scaleSpin[3] = {nullptr, nullptr, nullptr};

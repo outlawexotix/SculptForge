@@ -9,6 +9,16 @@ namespace sculptforge {
 
 namespace {
 
+constexpr std::uint64_t kFnvOffset = 14695981039346656037ull;
+constexpr std::uint64_t kFnvPrime = 1099511628211ull;
+
+void hashU32(std::uint64_t& hash, std::uint32_t value) noexcept {
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        hash ^= static_cast<std::uint8_t>((value >> shift) & 0xFFu);
+        hash *= kFnvPrime;
+    }
+}
+
 std::uint64_t makeUndirectedEdgeKey(std::uint32_t a, std::uint32_t b) noexcept {
     const std::uint32_t lo = std::min(a, b);
     const std::uint32_t hi = std::max(a, b);
@@ -16,6 +26,16 @@ std::uint64_t makeUndirectedEdgeKey(std::uint32_t a, std::uint32_t b) noexcept {
 }
 
 }  // namespace
+
+std::uint64_t meshTopologySignature(const Mesh& mesh) noexcept {
+    std::uint64_t hash = kFnvOffset;
+    hashU32(hash, static_cast<std::uint32_t>(mesh.vertices.size()));
+    hashU32(hash, static_cast<std::uint32_t>(mesh.indices.size()));
+    for (const std::uint32_t index : mesh.indices) {
+        hashU32(hash, index);
+    }
+    return hash;
+}
 
 std::size_t assignPolygroupFromMask(Mesh& mesh, std::uint16_t newGroupId) {
     ensureAttributes(mesh);

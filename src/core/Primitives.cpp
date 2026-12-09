@@ -442,4 +442,45 @@ void insertMeshStamp(Mesh& target,
     rebuildDerivedData(target);
 }
 
+Mesh makeStampPattern(std::span<const Vec3> controlPoints,
+                      const Mesh& stamp,
+                      std::uint32_t count,
+                      float scale) {
+    Mesh pattern;
+    if (controlPoints.size() < 2 || stamp.empty() || count == 0 ||
+        count > 512 || !std::isfinite(scale) || scale <= 1e-5f) {
+        return pattern;
+    }
+
+    std::vector<float> lengths(controlPoints.size(), 0.0f);
+    for (std::size_t i = 1; i < controlPoints.size(); ++i) {
+        const float segmentLength = length(controlPoints[i] - controlPoints[i - 1]);
+        if (!std::isfinite(segmentLength)) return {};
+        lengths[i] = lengths[i - 1] + segmentLength;
+    }
+    const float totalLength = lengths.back();
+    if (totalLength <= 1e-5f) return {};
+
+    for (std::uint32_t instance = 0; instance < count; ++instance) {
+        const float distanceAlong = count == 1
+            ? totalLength * 0.5f
+            : totalLength * static_cast<float>(instance) / static_cast<float>(count - 1);
+        const auto upper = std::upper_bound(lengths.begin(), lengths.end(), distanceAlong);
+        const std::size_t segment = std::clamp<std::size_t>(
+            static_cast<std::size_t>(std::distance(lengths.begin(), upper)) - 1,
+            0, controlPoints.size() - 2);
+        const float segmentLength = lengths[segment + 1] - lengths[segment];
+        const float t = segmentLength > 1e-5f
+            ? (distanceAlong - lengths[segment]) / segmentLength
+            : 0.0f;
+        const Vec3 position = controlPoints[segment] +
+            (controlPoints[segment + 1] - controlPoints[segment]) * t;
+        const Vec3 tangent = normalizedOrZero(controlPoints[segment + 1] - controlPoints[segment]);
+        appendOrientedStamp(pattern, stamp, position, tangent, scale);
+    }
+
+    if (!pattern.empty()) rebuildDerivedData(pattern);
+    return pattern;
+}
+
 }  // namespace sculptforge

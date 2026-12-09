@@ -4,6 +4,7 @@
 #include "core/UvUnwrap.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace sculptforge {
 
@@ -70,7 +71,8 @@ bool Document::setSubToolVisible(std::size_t index, bool visible) noexcept {
     return true;
 }
 
-std::uint64_t Document::addSubTool(Mesh mesh, std::string name, bool recordUndo) {
+std::uint64_t Document::addSubTool(Mesh mesh, std::string name, bool recordUndo,
+                                  const Transform& initialTransform) {
     rebuildDerivedData(mesh);
     std::vector<SubTool> before = recordUndo ? m_subTools : std::vector<SubTool>{};
     const std::size_t beforeActive = m_activeSubToolIndex;
@@ -78,6 +80,7 @@ std::uint64_t Document::addSubTool(Mesh mesh, std::string name, bool recordUndo)
     SubTool st;
     st.id = m_nextSubToolId++;
     st.name = std::move(name);
+    st.transform = initialTransform;
     st.mesh = std::move(mesh);
     m_subTools.push_back(std::move(st));
     m_activeSubToolIndex = m_subTools.size() - 1;
@@ -621,17 +624,37 @@ bool Document::switchMorphTarget(bool recordUndo) {
     return true;
 }
 
-bool Document::saveSelectionSet(std::string name) {
+bool Document::saveSelectionSet(std::string name, bool recordUndo) {
     if (m_subTools.empty()) {
         return false;
     }
     SubTool& active = activeSubTool();
+    if (active.selectionSets.size() >= 128u) {
+        return false;
+    }
+    std::vector<SubTool> before = recordUndo ? m_subTools : std::vector<SubTool>{};
+    const std::size_t beforeActive = m_activeSubToolIndex;
     ensureAttributes(active.mesh);
     SelectionSet set;
     set.name = name.empty() ? ("Set " + std::to_string(active.selectionSets.size() + 1)) : std::move(name);
+    set.topologySignature = meshTopologySignature(active.mesh);
+    set.vertexCount = static_cast<std::uint32_t>(active.mesh.vertices.size());
+    set.indexCount = static_cast<std::uint32_t>(active.mesh.indices.size());
+    set.subdivisionLevel = static_cast<std::uint32_t>(active.activeSubdivLevel);
+    set.fullState = true;
     set.masks = active.mesh.masks;
-    set.morphVertices = active.mesh.vertices;
+    set.colors = active.mesh.colors;
+    set.uvs = active.mesh.uvs;
+    set.polygroups = active.mesh.polygroups;
+    if (active.morphTargetVertices.size() == active.mesh.vertices.size()) {
+        set.morphVertices = active.morphTargetVertices;
+    }
     active.selectionSets.push_back(std::move(set));
+    ++m_sceneRevision;
+    if (recordUndo) {
+        m_history.pushAction(SubToolSnapshotAction{
+            std::move(before), beforeActive, m_subTools, m_activeSubToolIndex});
+    }
     return true;
 }
 
@@ -644,25 +667,76 @@ bool Document::applySelectionSet(std::size_t index, bool recordUndo) {
         return false;
     }
     const SelectionSet& set = active.selectionSets[index];
-    ensureAttributes(active.mesh);
-    if (set.masks.size() != active.mesh.masks.size()) {
-        return false;
-    }
-
-    std::vector<MaskDelta> deltas;
-    for (std::size_t i = 0; i < set.masks.size(); ++i) {
-        if (active.mesh.masks[i] != set.masks[i]) {
-            deltas.push_back(MaskDelta{static_cast<std::uint32_t>(i), active.mesh.masks[i], set.masks[i]});
-            active.mesh.masks[i] = set.masks[i];
+    Mesh* targetMesh = &active.mesh;
+    if (set.fullState) {
+        if (set.subdivisionLevel >= active.subdivisionCount()) {
+            return false;
+        }
+        if (!active.subdivLevels.empty() && set.subdivisionLevel != active.activeSubdivLevel) {
+            targetMesh = &active.subdivLevels[set.subdivisionLevel].mesh;
         }
     }
-    if (deltas.empty()) {
+    if (set.masks.size() != targetMesh->vertices.size()) {
         return false;
     }
+    if (set.fullState) {
+        if (set.vertexCount != targetMesh->vertices.size() ||
+            set.indexCount != targetMesh->indices.size() ||
+            set.topologySignature == 0 ||
+            meshTopologySignature(*targetMesh) != set.topologySignature ||
+            set.colors.size() != targetMesh->vertices.size() ||
+            (!set.uvs.empty() && set.uvs.size() != targetMesh->vertices.size()) ||
+            set.polygroups.size() != targetMesh->triangleCount() ||
+            (!set.morphVertices.empty() && set.morphVertices.size() != targetMesh->vertices.size())) {
+            return false;
+        }
+        for (const float mask : set.masks) {
+            if (!std::isfinite(mask) || mask < 0.0f || mask > 1.0f) return false;
+        }
+        for (const Vec3& color : set.colors) {
+            if (!isFinite(color)) return false;
+        }
+        for (const Vec2& uv : set.uvs) {
+            if (!std::isfinite(uv.u) || !std::isfinite(uv.v)) return false;
+        }
+        for (const Vec3& morph : set.morphVertices) {
+            if (!isFinite(morph)) return false;
+        }
+    }
+
+    std::vector<SubTool> before = recordUndo ? m_subTools : std::vector<SubTool>{};
+    const std::size_t beforeActive = m_activeSubToolIndex;
+    if (set.fullState) {
+        if (!active.subdivLevels.empty() && set.subdivisionLevel != active.activeSubdivLevel) {
+            active.activeSubdivLevel = set.subdivisionLevel;
+            active.mesh = *targetMesh;
+            targetMesh = &active.mesh;
+        }
+        targetMesh->masks = set.masks;
+        targetMesh->colors = set.colors;
+        targetMesh->uvs = set.uvs;
+        targetMesh->polygroups = set.polygroups;
+        active.morphTargetVertices = set.morphVertices;
+    } else {
+        ensureAttributes(*targetMesh);
+        for (std::size_t i = 0; i < set.masks.size(); ++i) {
+            if (!std::isfinite(set.masks[i]) || set.masks[i] < 0.0f || set.masks[i] > 1.0f) {
+                return false;
+            }
+        }
+        targetMesh->masks = set.masks;
+    }
+    if (!active.subdivLevels.empty() && active.activeSubdivLevel < active.subdivLevels.size()) {
+        active.subdivLevels[active.activeSubdivLevel].mesh = active.mesh;
+    }
     ++active.geometryRevision;
+    if (set.fullState && (active.subdivLevels.empty() || active.activeSubdivLevel < active.subdivLevels.size())) {
+        ++active.topologyRevision;
+    }
     ++m_sceneRevision;
     if (recordUndo) {
-        m_history.pushAction(MaskEditAction{active.id, std::move(deltas)});
+        m_history.pushAction(SubToolSnapshotAction{
+            std::move(before), beforeActive, m_subTools, m_activeSubToolIndex});
     }
     return true;
 }

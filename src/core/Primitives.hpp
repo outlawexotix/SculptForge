@@ -29,4 +29,10 @@ void insertMeshStamp(Mesh& target,
                      float scale = 0.25f,
                      bool mirrorX = false);
 
+// Repeats an insert mesh along a polyline with its local up axis following the path.
+Mesh makeStampPattern(std::span<const Vec3> controlPoints,
+                      const Mesh& stamp,
+                      std::uint32_t count,
+                      float scale = 0.25f);
+
 }  // namespace sculptforge

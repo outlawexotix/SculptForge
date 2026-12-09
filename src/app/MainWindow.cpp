@@ -1,5 +1,6 @@
 #include "app/MainWindow.hpp"
 #include "app/BrushIcons.hpp"
+#include "app/ParityWorkflows.hpp"
 #include "app/RadialBrushMenu.hpp"
 #include "app/UpdateDialog.hpp"
 #include "core/CommandRegistry.hpp"
@@ -30,10 +31,14 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -43,6 +48,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QSettings>
 #include <QScrollArea>
 #include <QResizeEvent>
 #include <QShortcut>
@@ -53,6 +59,9 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
+
+#include <array>
+#include <utility>
 #include <QToolButton>
 #include <QInputDialog>
 #include <QVBoxLayout>
@@ -333,6 +342,45 @@ void MainWindow::setupMenusAndToolbar() {
     consoleAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_K));
     consoleAction->setShortcutContext(Qt::ApplicationShortcut);
     connect(consoleAction, &QAction::triggered, this, &MainWindow::openCommandConsole);
+
+    toolsMenu->addSeparator();
+    QAction* uvStudioAction = toolsMenu->addAction(tr("UV &Studio..."));
+    connect(uvStudioAction, &QAction::triggered, this, [this]() {
+        if (openUvStudio(this, m_document)) {
+            if (m_viewportWindow) m_viewportWindow->syncDocument();
+            refreshInspectorUi(); updateWindowTitleAndActions(); updateStatusMetrics();
+        }
+    });
+    QAction* topologyAction = toolsMenu->addAction(tr("Topology &Workbench..."));
+    connect(topologyAction, &QAction::triggered, this, [this]() {
+        m_autosave.stop();
+        const bool changed = openTopologyWorkbench(this, m_document, [this]() {
+                if (m_viewportWindow) m_viewportWindow->syncDocument();
+            });
+        m_autosave.start();
+        if (changed) {
+            if (m_viewportWindow) m_viewportWindow->syncDocument();
+            refreshInspectorUi(); updateWindowTitleAndActions(); updateStatusMetrics();
+        }
+    });
+    QAction* branchesAction = toolsMenu->addAction(tr("Sculpt History &Branches..."));
+    connect(branchesAction, &QAction::triggered, this, [this]() {
+        if (openBranchHistory(this, m_document)) {
+            m_currentFilePath.clear();
+            if (m_viewportWindow) m_viewportWindow->syncDocument();
+            refreshInspectorUi(); updateWindowTitleAndActions(); updateStatusMetrics();
+        }
+    });
+    QAction* reviewAction = toolsMenu->addAction(tr("Offline Model &Review..."));
+    connect(reviewAction, &QAction::triggered, this, [this]() {
+        const CameraBookmark camera = m_viewportWindow
+            ? m_viewportWindow->camera().toBookmark("Review View") : CameraBookmark{};
+        if (openReviewManager(this, m_document, camera)) {
+            m_currentFilePath.clear();
+            if (m_viewportWindow) m_viewportWindow->syncDocument();
+            refreshInspectorUi(); updateWindowTitleAndActions(); updateStatusMetrics();
+        }
+    });
 
     toolsMenu->addSeparator();
     QMenu* navMenu = toolsMenu->addMenu(tr("Navigation Preset"));
@@ -1356,6 +1404,128 @@ void MainWindow::setupInspectorPages() {
         return makeCurveTube(pts, 0.22f, 0.07f, 16, 8);
     });
     createRoot->addLayout(primGrid);
+    auto* stampPatternButton = new QPushButton(tr("Repeat Stamp Along Curve…"), createPanel);
+    stampPatternButton->setToolTip(tr("Create a row of insert-mesh stamps along a curve on the active subtool."));
+    connect(stampPatternButton, &QPushButton::clicked, this, [this]() {
+        if (m_document.mesh().empty()) return;
+        bool accepted = false;
+        const int count = QInputDialog::getInt(this, tr("Curve Stamp Pattern"),
+            tr("Number of stamps:"), 12, 1, 256, 1, &accepted);
+        if (!accepted) return;
+        const auto& bounds = m_document.mesh().bounds;
+        const float span = std::max(0.25f, bounds.max.x - bounds.min.x);
+        const float centerY = (bounds.min.y + bounds.max.y) * 0.5f;
+        const float centerZ = (bounds.min.z + bounds.max.z) * 0.5f;
+        const std::array path{
+            Vec3{bounds.min.x + span * 0.12f, centerY, centerZ},
+            Vec3{bounds.min.x + span * 0.36f, centerY + span * 0.16f, centerZ},
+            Vec3{bounds.min.x + span * 0.64f, centerY - span * 0.16f, centerZ},
+            Vec3{bounds.min.x + span * 0.88f, centerY, centerZ},
+        };
+        auto pattern = makeStampPattern(path, makeBox(0.22f, 0.16f, 0.08f, 1),
+            static_cast<std::uint32_t>(count),
+            std::clamp(span / static_cast<float>(count) * 0.34f, 0.025f, 0.16f));
+        if (pattern.empty()) {
+            QMessageBox::warning(this, tr("Curve Stamp Pattern"), tr("Could not generate the pattern."));
+            return;
+        }
+        m_document.addSubTool(std::move(pattern), "Curve Stamp Pattern", true);
+        if (m_viewportWindow) m_viewportWindow->syncDocument();
+        refreshInspectorUi();
+        updateWindowTitleAndActions();
+        updateStatusMetrics();
+    });
+    createRoot->addWidget(stampPatternButton);
+
+    auto* mannequinLabel = new QLabel(tr("Anatomy Mannequins"), createPanel);
+    mannequinLabel->setObjectName(QStringLiteral("SectionLabel"));
+    createRoot->addWidget(mannequinLabel);
+    auto* mannequinRow = new QVBoxLayout();
+    const auto addMannequinButton = [&](const QString& label, const QString& resource) {
+        auto* button = new QPushButton(label, createPanel);
+        connect(button, &QPushButton::clicked, this, [this, label, resource]() {
+            QFile asset(resource);
+            if (!asset.open(QIODevice::ReadOnly)) {
+                QMessageBox::warning(this, tr("Could not add %1").arg(label), asset.errorString());
+                return;
+            }
+            const QByteArray data = asset.readAll();
+            std::istringstream input(std::string(data.constData(), static_cast<std::size_t>(data.size())));
+            auto result = readObj(input);
+            if (!result) {
+                QMessageBox::warning(this, tr("Could not add %1").arg(label), QString::fromStdString(result.error));
+                return;
+            }
+            Mesh& mesh = *result.value;
+            const Aabb scene = m_document.sceneBounds();
+            Transform placement;
+            if (scene.valid) {
+                placement.position.x = scene.max.x - mesh.bounds.min.x + 0.35f;
+                placement.position.y = scene.min.y - mesh.bounds.min.y;
+            }
+            m_document.addSubTool(std::move(mesh), label.toStdString(), true, placement);
+            if (m_viewportWindow) {
+                m_viewportWindow->syncDocument();
+                m_viewportWindow->frameMesh();
+            }
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            updateStatusMetrics();
+            statusBar()->showMessage(tr("Added %1").arg(label), 3000);
+        });
+        mannequinRow->addWidget(button);
+    };
+    addMannequinButton(tr("Male Mannequin"), QStringLiteral(":/mannequins/male.obj"));
+    addMannequinButton(tr("Female Mannequin"), QStringLiteral(":/mannequins/female.obj"));
+    createRoot->addLayout(mannequinRow);
+
+    auto* variantButton = new QPushButton(tr("Create Proportion Variant"), createPanel);
+    variantButton->setToolTip(tr("Create a sculptable body shape from the active anatomy mannequin."));
+    connect(variantButton, &QPushButton::clicked, this, [this]() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Mannequin Proportions"));
+        auto* form = new QFormLayout(&dialog);
+        auto* height = new QDoubleSpinBox(&dialog);
+        height->setRange(70.0, 140.0);
+        height->setValue(100.0);
+        height->setSuffix(tr("%"));
+        auto* width = new QDoubleSpinBox(&dialog);
+        width->setRange(65.0, 150.0);
+        width->setValue(100.0);
+        width->setSuffix(tr("%"));
+        form->addRow(tr("Height"), height);
+        form->addRow(tr("Build"), width);
+        auto* buttons = new QHBoxLayout();
+        auto* create = new QPushButton(tr("Create"), &dialog);
+        auto* cancel = new QPushButton(tr("Cancel"), &dialog);
+        buttons->addWidget(create);
+        buttons->addWidget(cancel);
+        form->addRow(buttons);
+        connect(create, &QPushButton::clicked, &dialog, &QDialog::accept);
+        connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        Mesh variant = m_document.mesh();
+        if (variant.empty()) return;
+        const float heightScale = static_cast<float>(height->value() / 100.0);
+        const float buildScale = static_cast<float>(width->value() / 100.0);
+        for (auto& vertex : variant.vertices) {
+            vertex.y *= heightScale;
+            vertex.x *= buildScale;
+            vertex.z *= buildScale;
+        }
+        rebuildDerivedData(variant);
+        const std::string name = m_document.activeSubTool().name + " Variant";
+        m_document.addSubTool(std::move(variant), name, true);
+        if (m_viewportWindow) {
+            m_viewportWindow->syncDocument();
+            m_viewportWindow->frameMesh();
+        }
+        refreshInspectorUi();
+        updateWindowTitleAndActions();
+        updateStatusMetrics();
+        statusBar()->showMessage(tr("Created %1").arg(QString::fromStdString(name)), 3000);
+    });
+    createRoot->addWidget(variantButton);
 
     auto* fiberLabel = new QLabel(tr("Fibers & Pose"), createPanel);
     fiberLabel->setObjectName(QStringLiteral("SectionLabel"));
@@ -1388,6 +1558,52 @@ void MainWindow::setupInspectorPages() {
         }
     });
     createRoot->addWidget(poseBtn);
+
+    auto* poseLibraryBtn = new QPushButton(tr("Save / Apply Named Pose..."), createPanel);
+    connect(poseLibraryBtn, &QPushButton::clicked, this, [this]() {
+        QSettings settings;
+        const QString key = QStringLiteral("poseLibrary");
+        QJsonObject library = QJsonDocument::fromJson(settings.value(key).toByteArray()).object();
+        QStringList names;
+        for (auto it = library.begin(); it != library.end(); ++it) names.push_back(it.key());
+        bool accepted = false;
+        const QString selected = QInputDialog::getItem(
+            this, tr("Pose Library"), tr("Apply a saved subtool pose, or enter a new name to save the current transform:"),
+            names, -1, true, &accepted);
+        if (!accepted || selected.trimmed().isEmpty()) return;
+        const QString name = selected.trimmed();
+        if (library.contains(name)) {
+            const QJsonObject pose = library.value(name).toObject();
+            Transform target;
+            const auto readVector = [&](const QString& field, Vec3& value) {
+                const QJsonArray values = pose.value(field).toArray();
+                if (values.size() != 3) return false;
+                value = {static_cast<float>(values[0].toDouble()), static_cast<float>(values[1].toDouble()),
+                         static_cast<float>(values[2].toDouble())};
+                return isFinite(value);
+            };
+            if (!readVector(QStringLiteral("position"), target.position) ||
+                !readVector(QStringLiteral("rotation"), target.rotationDegrees) ||
+                !readVector(QStringLiteral("scale"), target.scale) ||
+                !m_document.setActiveSubToolTransform(target, true)) {
+                QMessageBox::warning(this, tr("Pose Library"), tr("The saved pose is invalid or made no change."));
+                return;
+            }
+            if (m_viewportWindow) m_viewportWindow->syncDocument();
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            statusBar()->showMessage(tr("Applied pose “%1”").arg(name), 3000);
+            return;
+        }
+        const Transform& t = m_document.activeSubTool().transform;
+        const auto vector = [](const Vec3& v) { return QJsonArray{v.x, v.y, v.z}; };
+        library.insert(name, QJsonObject{{QStringLiteral("position"), vector(t.position)},
+                                         {QStringLiteral("rotation"), vector(t.rotationDegrees)},
+                                         {QStringLiteral("scale"), vector(t.scale)}});
+        settings.setValue(key, QJsonDocument(library).toJson(QJsonDocument::Compact));
+        statusBar()->showMessage(tr("Saved pose “%1”").arg(name), 3000);
+    });
+    createRoot->addWidget(poseLibraryBtn);
 
     auto* presetLabel = new QLabel(tr("Render Presets"), createPanel);
     presetLabel->setObjectName(QStringLiteral("SectionLabel"));
@@ -1435,22 +1651,66 @@ void MainWindow::setupInspectorPages() {
     morphRow->addWidget(switchMorphBtn);
     createRoot->addLayout(morphRow);
 
-    auto* selSetRow = new QHBoxLayout();
-    auto* saveSetBtn = new QPushButton(tr("Save Set"), createPanel);
+    auto* setRow = new QHBoxLayout();
+    m_selectionSetCombo = new QComboBox(createPanel);
+    m_selectionSetCombo->setMinimumContentsLength(18);
+    m_selectionSetCombo->setPlaceholderText(tr("Saved states"));
+    auto* saveSetBtn = new QPushButton(tr("Save State"), createPanel);
+    auto* applySetBtn = new QPushButton(tr("Apply"), createPanel);
+    auto* compareSetBtn = new QPushButton(tr("Compare"), createPanel);
+    setRow->addWidget(m_selectionSetCombo, 1);
+    setRow->addWidget(saveSetBtn);
+    setRow->addWidget(applySetBtn);
+    setRow->addWidget(compareSetBtn);
+    createRoot->addLayout(setRow);
     auto* polyGroupBtn = new QPushButton(tr("Auto Groups"), createPanel);
     connect(saveSetBtn, &QPushButton::clicked, this, [this]() {
-        if (m_document.saveSelectionSet("")) {
-            statusBar()->showMessage(
-                tr("Saved Selection Set (%1 total)").arg(m_document.activeSubTool().selectionSets.size()), 2500);
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, tr("Save Selection State"), tr("State name:"),
+            QLineEdit::Normal, tr("State %1").arg(m_document.activeSubTool().selectionSets.size() + 1), &ok);
+        if (!ok || name.trimmed().isEmpty()) return;
+        if (m_document.saveSelectionSet(name.trimmed().toStdString())) {
+            refreshInspectorUi();
+            updateWindowTitleAndActions();
+            statusBar()->showMessage(tr("Saved full mesh state: masks, color, UVs, groups, morph and subdivision"), 3500);
         }
+    });
+    connect(applySetBtn, &QPushButton::clicked, this, [this]() {
+        const int index = m_selectionSetCombo ? m_selectionSetCombo->currentIndex() : -1;
+        if (index < 0) return;
+        if (!m_document.applySelectionSet(static_cast<std::size_t>(index), true)) {
+            QMessageBox::warning(this, tr("State not applied"),
+                tr("This saved state does not match the current mesh topology or subdivision structure."));
+            return;
+        }
+        if (m_viewportWindow) m_viewportWindow->syncDocument();
+        refreshInspectorUi(); updateWindowTitleAndActions(); updateStatusMetrics();
+    });
+    connect(compareSetBtn, &QPushButton::clicked, this, [this]() {
+        const int index = m_selectionSetCombo ? m_selectionSetCombo->currentIndex() : -1;
+        if (index < 0) return;
+        const auto& st = m_document.activeSubTool();
+        const auto& set = st.selectionSets[static_cast<std::size_t>(index)];
+        const Mesh& mesh = st.mesh;
+        std::size_t maskDiff = 0, colorDiff = 0, uvDiff = 0, groupDiff = 0, morphDiff = 0;
+        for (std::size_t i = 0; i < std::min(mesh.masks.size(), set.masks.size()); ++i) if (mesh.masks[i] != set.masks[i]) ++maskDiff;
+        for (std::size_t i = 0; i < std::min(mesh.colors.size(), set.colors.size()); ++i) if (mesh.colors[i] != set.colors[i]) ++colorDiff;
+        for (std::size_t i = 0; i < std::min(mesh.uvs.size(), set.uvs.size()); ++i) if (mesh.uvs[i] != set.uvs[i]) ++uvDiff;
+        for (std::size_t i = 0; i < std::min(mesh.polygroups.size(), set.polygroups.size()); ++i) if (mesh.polygroups[i] != set.polygroups[i]) ++groupDiff;
+        for (std::size_t i = 0; i < std::min(st.morphTargetVertices.size(), set.morphVertices.size()); ++i)
+            if (st.morphTargetVertices[i] != set.morphVertices[i]) ++morphDiff;
+        const bool compatible = set.topologySignature == meshTopologySignature(mesh) &&
+                                set.subdivisionLevel == st.activeSubdivLevel;
+        QMessageBox::information(this, tr("Saved State Comparison"),
+            tr("%1\nTopology / subdivision: %2\nMask values changed: %3\nVertex colors changed: %4\nUVs changed: %5\nPolygroup IDs changed: %6\nMorph target values changed: %7\nSaved subdivision level: %8")
+                .arg(QString::fromStdString(set.name), compatible ? tr("compatible") : tr("different"))
+                .arg(maskDiff).arg(colorDiff).arg(uvDiff).arg(groupDiff).arg(morphDiff).arg(set.subdivisionLevel + 1));
     });
     connect(polyGroupBtn, &QPushButton::clicked, this, [this]() {
         const std::uint16_t count = autoPolygroupsByNormalAngle(m_document.mesh(), 40.0f);
         statusBar()->showMessage(tr("Generated %1 polygroups by normal angle").arg(count), 3000);
     });
-    selSetRow->addWidget(saveSetBtn);
-    selSetRow->addWidget(polyGroupBtn);
-    createRoot->addLayout(selSetRow);
+    createRoot->addWidget(polyGroupBtn);
 
     createRoot->addStretch(1);
     createScroll->setWidget(createPanel);
@@ -1473,6 +1733,8 @@ void MainWindow::setupTimeline() {
     m_timelinePlayBtn->setFixedWidth(64);
     auto* keyBtn = new QPushButton(tr("Set Key"), bar);
     auto* clearBtn = new QPushButton(tr("Clear"), bar);
+    auto* saveReplayBtn = new QPushButton(tr("Save Replay"), bar);
+    auto* loadReplayBtn = new QPushButton(tr("Load Replay"), bar);
 
     m_timelineSlider = new QSlider(Qt::Horizontal, bar);
     m_timelineSlider->setRange(0, static_cast<int>(m_timeline.duration() * 100.0f));
@@ -1483,6 +1745,8 @@ void MainWindow::setupTimeline() {
     row->addWidget(m_timelinePlayBtn);
     row->addWidget(keyBtn);
     row->addWidget(clearBtn);
+    row->addWidget(saveReplayBtn);
+    row->addWidget(loadReplayBtn);
     row->addWidget(m_timelineSlider, 1);
     row->addWidget(m_timelineTimeLabel);
 
@@ -1507,6 +1771,91 @@ void MainWindow::setupTimeline() {
     connect(clearBtn, &QPushButton::clicked, this, [this]() {
         m_timeline.clear();
         statusBar()->showMessage(tr("Cleared timeline keyframes"), 2500);
+    });
+
+    connect(saveReplayBtn, &QPushButton::clicked, this, [this]() {
+        if (m_timeline.keyframes().empty()) {
+            QMessageBox::information(this, tr("Session Replay"), tr("Add timeline keys before saving a replay."));
+            return;
+        }
+        const QString path = QFileDialog::getSaveFileName(this, tr("Save Session Replay"), {},
+                                                           tr("SculptForge Replay (*.sfreplay)"));
+        if (path.isEmpty()) return;
+        QJsonArray keys;
+        for (const Keyframe& key : m_timeline.keyframes()) {
+            const auto vector = [](const Vec3& v) { return QJsonArray{v.x, v.y, v.z}; };
+            keys.append(QJsonObject{{QStringLiteral("time"), key.timeSeconds},
+                                    {QStringLiteral("subtool"), static_cast<qint64>(key.subToolId)},
+                                    {QStringLiteral("position"), vector(key.transform.position)},
+                                    {QStringLiteral("rotation"), vector(key.transform.rotationDegrees)},
+                                    {QStringLiteral("scale"), vector(key.transform.scale)}});
+        }
+        const QJsonObject replay{{QStringLiteral("format"), QStringLiteral("SculptForgeReplay")},
+                                 {QStringLiteral("version"), 1},
+                                 {QStringLiteral("duration"), m_timeline.duration()},
+                                 {QStringLiteral("document"), QString::fromStdString(m_document.name())},
+                                 {QStringLiteral("keyframes"), keys}};
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) ||
+            file.write(QJsonDocument(replay).toJson(QJsonDocument::Indented)) < 0 || !file.commit()) {
+            QMessageBox::warning(this, tr("Session Replay"), tr("Could not save the replay file."));
+            return;
+        }
+        statusBar()->showMessage(tr("Saved session replay"), 3000);
+    });
+
+    connect(loadReplayBtn, &QPushButton::clicked, this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Load Session Replay"), {},
+                                                           tr("SculptForge Replay (*.sfreplay)"));
+        if (path.isEmpty()) return;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, tr("Session Replay"), tr("Could not read the replay file."));
+            return;
+        }
+        QJsonParseError parseError;
+        const QJsonDocument json = QJsonDocument::fromJson(file.readAll(), &parseError);
+        const QJsonObject replay = json.object();
+        const QJsonArray keys = replay.value(QStringLiteral("keyframes")).toArray();
+        if (parseError.error != QJsonParseError::NoError ||
+            replay.value(QStringLiteral("format")).toString() != QStringLiteral("SculptForgeReplay") ||
+            replay.value(QStringLiteral("version")).toInt() != 1 || keys.isEmpty()) {
+            QMessageBox::warning(this, tr("Session Replay"), tr("This replay file is invalid or unsupported."));
+            return;
+        }
+        Timeline loaded;
+        loaded.setDuration(static_cast<float>(replay.value(QStringLiteral("duration")).toDouble(5.0)));
+        const auto readVector = [](const QJsonValue& value, Vec3& result) {
+            const QJsonArray values = value.toArray();
+            if (values.size() != 3) return false;
+            result = {static_cast<float>(values[0].toDouble()),
+                      static_cast<float>(values[1].toDouble()),
+                      static_cast<float>(values[2].toDouble())};
+            return isFinite(result);
+        };
+        for (const QJsonValue& entry : keys) {
+            const QJsonObject item = entry.toObject();
+            Transform transform;
+            if (!item.value(QStringLiteral("time")).isDouble() ||
+                !readVector(item.value(QStringLiteral("position")), transform.position) ||
+                !readVector(item.value(QStringLiteral("rotation")), transform.rotationDegrees) ||
+                !readVector(item.value(QStringLiteral("scale")), transform.scale) ||
+                !transform.isFinite()) {
+                QMessageBox::warning(this, tr("Session Replay"), tr("The replay contains an invalid keyframe."));
+                return;
+            }
+            const auto id = static_cast<std::uint64_t>(item.value(QStringLiteral("subtool")).toDouble());
+            if (!m_document.findSubToolById(id)) continue;
+            loaded.setKeyframe(static_cast<float>(item.value(QStringLiteral("time")).toDouble()), id, transform);
+        }
+        if (loaded.keyframes().empty()) {
+            QMessageBox::warning(this, tr("Session Replay"), tr("This replay has no tracks for the current document."));
+            return;
+        }
+        m_timeline = std::move(loaded);
+        m_timelineSlider->setMaximum(static_cast<int>(m_timeline.duration() * 100.0f));
+        m_timelineSlider->setValue(0);
+        statusBar()->showMessage(tr("Loaded replay for %1").arg(QString::fromStdString(m_document.name())), 3000);
     });
 
     m_timelineTimer.setInterval(33);
@@ -1793,6 +2142,14 @@ void MainWindow::refreshInspectorUi() {
                     m_layerIntensityLabel->setText(QStringLiteral("--"));
                 }
             }
+        }
+        if (m_selectionSetCombo) {
+            const QSignalBlocker blocker(m_selectionSetCombo);
+            m_selectionSetCombo->clear();
+            for (const auto& state : st.selectionSets) {
+                m_selectionSetCombo->addItem(QString::fromStdString(state.name));
+            }
+            if (!st.selectionSets.empty()) m_selectionSetCombo->setCurrentIndex(0);
         }
     }
     m_updatingInspectorUi = false;
