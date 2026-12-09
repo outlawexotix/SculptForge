@@ -11,6 +11,7 @@ CMakeUserPresets.json
 
 # Compiled binaries and debug symbols
 *.obj
+!resources/mannequins/*.obj
 *.pdb
 *.ilk
 *.exp

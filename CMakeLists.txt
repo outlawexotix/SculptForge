@@ -39,6 +39,8 @@ add_library(SculptForgeCore STATIC
     src/core/Remesh.cpp
     src/core/UvUnwrap.hpp
     src/core/UvUnwrap.cpp
+    src/core/UVStudio.hpp
+    src/core/UVStudio.cpp
     src/core/Primitives.hpp
     src/core/Primitives.cpp
     src/core/FiberGen.hpp
@@ -88,6 +90,8 @@ add_library(SculptForgeIO STATIC
     src/io/UsdIO.cpp
     src/io/FbxAsciiIO.hpp
     src/io/FbxAsciiIO.cpp
+    src/io/ReviewPackage.hpp
+    src/io/ReviewPackage.cpp
     src/io/SforgeProjectIO.hpp
     src/io/SforgeProjectIO.cpp
 )
@@ -320,6 +324,8 @@ qt_add_executable(SculptForge
     src/app/UpdateManager.cpp
     src/app/UpdateDialog.hpp
     src/app/UpdateDialog.cpp
+    src/app/ParityWorkflows.hpp
+    src/app/ParityWorkflows.cpp
     src/app/MainWindow.hpp
     src/app/MainWindow.cpp
     src/viewport/Camera.hpp
@@ -337,6 +343,12 @@ qt_add_executable(SculptForge
 qt_add_resources(SculptForge "sculptforge_app_icon"
     PREFIX "/icons"
     FILES resources/sculptforge_icon.png
+)
+
+qt_add_resources(SculptForge "sculptforge_mannequins"
+    PREFIX "/mannequins"
+    BASE resources/mannequins
+    FILES resources/mannequins/male.obj resources/mannequins/female.obj
 )
 
 target_include_directories(SculptForge

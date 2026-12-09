@@ -380,6 +380,31 @@ Mesh voxelRemesh(const Mesh& input, std::uint32_t resolution) {
     return out;
 }
 
+Mesh guidedQuadRemesh(const Mesh& input, std::uint32_t resolution, float guideAngleDegrees) {
+    if (input.empty() || !std::isfinite(guideAngleDegrees)) return {};
+    const float angle = guideAngleDegrees * 0.01745329251994329577f;
+    const float cosine = std::cos(angle);
+    const float sine = std::sin(angle);
+    Mesh oriented = input;
+    for (auto& vertex : oriented.vertices) {
+        const float x = vertex.x;
+        const float z = vertex.z;
+        vertex.x = cosine * x - sine * z;
+        vertex.z = sine * x + cosine * z;
+    }
+    rebuildDerivedData(oriented);
+    Mesh output = voxelRemesh(oriented, resolution);
+    if (output.empty()) return {};
+    for (auto& vertex : output.vertices) {
+        const float x = vertex.x;
+        const float z = vertex.z;
+        vertex.x = cosine * x + sine * z;
+        vertex.z = -sine * x + cosine * z;
+    }
+    rebuildDerivedData(output);
+    return output;
+}
+
 Mesh decimateMesh(const Mesh& input, float targetRatio) {
     if (input.empty() || input.triangleCount() <= 8) {
         return input;

@@ -34,7 +34,8 @@ public:
 
     bool setActiveSubTool(std::size_t index) noexcept;
     bool setSubToolVisible(std::size_t index, bool visible) noexcept;
-    std::uint64_t addSubTool(Mesh mesh, std::string name, bool recordUndo = true);
+    std::uint64_t addSubTool(Mesh mesh, std::string name, bool recordUndo = true,
+                             const Transform& initialTransform = {});
     bool duplicateActiveSubTool(bool recordUndo = true);
     bool removeActiveSubTool(bool recordUndo = true);
     bool setActiveSubToolTransform(const Transform& transform, bool recordUndo = true);
@@ -54,7 +55,7 @@ public:
     bool blurActiveMask(bool recordUndo = true);
     bool storeMorphTarget();
     bool switchMorphTarget(bool recordUndo = true);
-    bool saveSelectionSet(std::string name);
+    bool saveSelectionSet(std::string name, bool recordUndo = true);
     bool applySelectionSet(std::size_t index, bool recordUndo = true);
     std::uint16_t groupFromActiveMask();
     bool isolatePolygroupToMask(std::uint16_t groupId, bool recordUndo = true);

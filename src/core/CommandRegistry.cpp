@@ -4,6 +4,7 @@
 #include "core/Primitives.hpp"
 
 #include <algorithm>
+#include <array>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -81,6 +82,7 @@ std::string CommandEngine::helpText() const {
     return "Commands:\n"
            "  new_sphere [subdiv]\n"
            "  add_primitive <box|cylinder|torus|cone|capsule>\n"
+           "  stamp_pattern [count_1_to_512]\n"
            "  subdivide\n"
            "  remesh <resolution>\n"
            "  decimate <ratio_0.1_to_0.9>\n"
@@ -126,6 +128,32 @@ CommandResult CommandEngine::executeLine(const std::string& commandLine) {
         else if (kind == "capsule") m_document.addSubTool(makeCapsule(), "Capsule", true);
         else return CommandResult{false, "Unknown primitive: " + kind, false, false};
         return CommandResult{true, "Added primitive " + kind + ".", true, false};
+    }
+    if (cmd == "stamp_pattern") {
+        std::uint32_t count = 12;
+        if (!(iss >> count) || count == 0 || count > 512) {
+            return CommandResult{false, "Usage: stamp_pattern [count_1_to_512]", false, false};
+        }
+        const auto& bounds = m_document.mesh().bounds;
+        if (!bounds.valid) {
+            return CommandResult{false, "The active subtool has no usable bounds.", false, false};
+        }
+        const float centerZ = (bounds.min.z + bounds.max.z) * 0.5f;
+        const float centerY = (bounds.min.y + bounds.max.y) * 0.5f;
+        const float span = std::max(0.25f, bounds.max.x - bounds.min.x);
+        const std::array path{
+            Vec3{bounds.min.x + span * 0.12f, centerY, centerZ},
+            Vec3{bounds.min.x + span * 0.36f, centerY + span * 0.16f, centerZ},
+            Vec3{bounds.min.x + span * 0.64f, centerY - span * 0.16f, centerZ},
+            Vec3{bounds.min.x + span * 0.88f, centerY, centerZ},
+        };
+        Mesh pattern = makeStampPattern(path, makeBox(0.22f, 0.16f, 0.08f, 1), count,
+                                       std::clamp(span / static_cast<float>(count) * 0.34f, 0.025f, 0.16f));
+        if (pattern.empty()) {
+            return CommandResult{false, "Could not generate the stamp pattern.", false, false};
+        }
+        m_document.addSubTool(std::move(pattern), "Curve Stamp Pattern", true);
+        return CommandResult{true, "Added a repeatable stamp pattern subtool.", true, false};
     }
     if (cmd == "subdivide") {
         const bool ok = m_document.subdivideActiveSubTool(true);
