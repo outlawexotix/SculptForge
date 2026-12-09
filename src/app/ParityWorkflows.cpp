@@ -7,6 +7,7 @@
 #include "io/SforgeProjectIO.hpp"
 
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -195,6 +196,24 @@ std::pair<std::size_t, std::size_t> geometryStats(const ReviewVariation& v) {
     return {vertices, triangles};
 }
 
+bool parseGuideCurve(const QString& text, std::vector<Vec3>& points) {
+    points.clear();
+    if (text.trimmed().isEmpty()) return true;
+    const auto entries = text.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    for (const auto& entry : entries) {
+        const auto coordinates = entry.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        if (coordinates.size() != 3) return false;
+        bool valid[3]{};
+        const float x = coordinates[0].trimmed().toFloat(&valid[0]);
+        const float y = coordinates[1].trimmed().toFloat(&valid[1]);
+        const float z = coordinates[2].trimmed().toFloat(&valid[2]);
+        const Vec3 point{x, y, z};
+        if (!valid[0] || !valid[1] || !valid[2] || !isFinite(point)) return false;
+        points.push_back(point);
+    }
+    return points.empty() || points.size() >= 2;
+}
+
 }  // namespace
 
 bool openUvStudio(QWidget* parent, Document& document) {
@@ -240,6 +259,8 @@ bool openUvStudio(QWidget* parent, Document& document) {
     islandScale->setSuffix(QObject::tr("%"));
     auto* scaleIsland = new QPushButton(QObject::tr("Scale"), &dialog);
     auto* pack = new QPushButton(QObject::tr("Pack Islands"), &dialog);
+    auto* packByTile = new QCheckBox(QObject::tr("Keep UDIM tiles"), &dialog);
+    packByTile->setChecked(true);
     auto* setDensity = new QPushButton(QObject::tr("Set Density"), &dialog);
     auto* unwrap = new QPushButton(QObject::tr("Re-unwrap"), &dialog);
     controls->addWidget(islands, 1);
@@ -252,6 +273,7 @@ bool openUvStudio(QWidget* parent, Document& document) {
     controls->addWidget(islandScale);
     controls->addWidget(scaleIsland);
     controls->addWidget(pack);
+    controls->addWidget(packByTile);
     controls->addWidget(unwrap);
     root->addLayout(controls);
     auto refreshIslands = [&, canvas]() {
@@ -296,7 +318,12 @@ bool openUvStudio(QWidget* parent, Document& document) {
         if (i >= 0) { scaleUvIsland(working, static_cast<std::size_t>(i), static_cast<float>(islandScale->value() / 100.0)); refreshIslands(); }
     });
     QObject::connect(pack, &QPushButton::clicked, &dialog, [&]() {
-        packUvIslands(working, UvPackOptions{2048, 12, true}); refreshIslands();
+        const bool packed = packByTile->isChecked()
+            ? packUvIslandsByUdim(working, UvPackOptions{2048, 12, true})
+            : packUvIslands(working, UvPackOptions{2048, 12, true});
+        if (!packed) QMessageBox::information(&dialog, QObject::tr("UV packing"),
+            QObject::tr("The charts could not fit with the current padding in their selected tile."));
+        refreshIslands();
     });
     QObject::connect(setDensity, &QPushButton::clicked, &dialog, [&]() {
         setTexelDensity(working, density->value(), 2048); refreshIslands();
@@ -342,7 +369,7 @@ bool openTopologyWorkbench(QWidget* parent, Document& document, const std::funct
     auto* title = new QLabel(QObject::tr("TOPOLOGY WORKBENCH  /  PREVIEW → COMMIT"), &dialog);
     title->setObjectName(QStringLiteral("SectionLabel"));
     root->addWidget(title);
-    auto* note = new QLabel(QObject::tr("Builds a voxel surface remesh, then reduces it toward a target triangle count. Paint and masks transfer through the remesh. This backend produces triangles; guided quad edge-flow remeshing is still a separate algorithm."), &dialog);
+    auto* note = new QLabel(QObject::tr("Preview either triangle reduction or a guided Surface Nets remesh. Guide points align the sampling grid with their dominant XZ direction. Paint and masks transfer through the result. The mesh stores paired triangles rather than native quad faces."), &dialog);
     note->setWordWrap(true);
     root->addWidget(note);
     auto* form = new QFormLayout();
@@ -363,15 +390,20 @@ bool openTopologyWorkbench(QWidget* parent, Document& document, const std::funct
     guideAngle->setRange(-90, 90);
     guideAngle->setSuffix(QObject::tr("° around Y"));
     guideAngle->setToolTip(QObject::tr("Rotate the sampling grid to align the quad flow with the form."));
+    auto* guideCurve = new QLineEdit(&dialog);
+    guideCurve->setPlaceholderText(QObject::tr("x,y,z; x,y,z; x,y,z"));
+    guideCurve->setToolTip(QObject::tr("Optional guide points in active-subtool local coordinates. The dominant XZ direction aligns the remesh sampling grid."));
     form->addRow(QObject::tr("Retopology mode"), mode);
     form->addRow(QObject::tr("Surface resolution"), resolution);
     form->addRow(QObject::tr("Flow direction"), guideAngle);
+    form->addRow(QObject::tr("Guide curve points"), guideCurve);
     form->addRow(QObject::tr("Triangle target"), target);
     form->addRow(QObject::tr("Reduction"), targetLabel);
     root->addLayout(form);
-    const auto updateModeControls = [mode, guideAngle, target, targetLabel]() {
+    const auto updateModeControls = [mode, guideAngle, guideCurve, target, targetLabel]() {
         const bool quadMode = mode->currentIndex() == 1;
         guideAngle->setEnabled(quadMode);
+        guideCurve->setEnabled(quadMode);
         target->setEnabled(!quadMode);
         targetLabel->setEnabled(!quadMode);
     };
@@ -399,8 +431,21 @@ bool openTopologyWorkbench(QWidget* parent, Document& document, const std::funct
                                   : QObject::tr("Computing voxel surface and target density…"));
         dialog.repaint();
         if (quadMode) {
-            previewMesh = guidedQuadRemesh(sourceMesh, static_cast<std::uint32_t>(resolution->value()),
-                                           static_cast<float>(guideAngle->value()));
+            std::vector<Vec3> guidePoints;
+            if (!parseGuideCurve(guideCurve->text(), guidePoints)) {
+                summary->setText(QObject::tr("Guide points must use x,y,z; x,y,z format with at least two points."));
+                havePreview = false;
+                apply->setEnabled(false);
+                return;
+            }
+            if (guidePoints.empty()) {
+                previewMesh = guidedQuadRemesh(sourceMesh, static_cast<std::uint32_t>(resolution->value()),
+                                               static_cast<float>(guideAngle->value()));
+            } else {
+                const std::array<std::vector<Vec3>, 1> curves{std::move(guidePoints)};
+                previewMesh = guidedQuadRemesh(sourceMesh, static_cast<std::uint32_t>(resolution->value()),
+                                               curves);
+            }
         } else {
             Mesh remeshed = voxelRemesh(sourceMesh, static_cast<std::uint32_t>(resolution->value()));
             previewMesh = decimateMesh(remeshed, static_cast<float>(target->value()) / 100.0f);
@@ -427,6 +472,14 @@ bool openTopologyWorkbench(QWidget* parent, Document& document, const std::funct
     QObject::connect(preview, &QPushButton::clicked, &dialog, compute);
     QObject::connect(resolution, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, [&]() { havePreview = false; apply->setEnabled(false); });
     QObject::connect(target, &QSlider::valueChanged, &dialog, [&]() { havePreview = false; apply->setEnabled(false); });
+    QObject::connect(guideAngle, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, [&]() {
+        havePreview = false;
+        apply->setEnabled(false);
+    });
+    QObject::connect(guideCurve, &QLineEdit::textChanged, &dialog, [&]() {
+        havePreview = false;
+        apply->setEnabled(false);
+    });
     QObject::connect(apply, &QPushButton::clicked, &dialog, [&]() {
         if (!havePreview && !previewMesh.empty()) return;
         if (previewMesh.empty()) compute();

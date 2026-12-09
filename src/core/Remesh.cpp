@@ -405,6 +405,28 @@ Mesh guidedQuadRemesh(const Mesh& input, std::uint32_t resolution, float guideAn
     return output;
 }
 
+Mesh guidedQuadRemesh(const Mesh& input, std::uint32_t resolution,
+                      std::span<const std::vector<Vec3>> guideCurves) {
+    if (guideCurves.empty()) return guidedQuadRemesh(input, resolution, 0.0f);
+    double directionX = 0.0;
+    double directionZ = 0.0;
+    for (const auto& curve : guideCurves) {
+        if (curve.size() < 2) continue;
+        for (std::size_t i = 1; i < curve.size(); ++i) {
+            const Vec3 delta = curve[i] - curve[i - 1];
+            if (!isFinite(curve[i]) || !isFinite(curve[i - 1]) || !isFinite(delta)) continue;
+            const float projectedLength = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+            if (projectedLength <= 1e-5f) continue;
+            directionX += static_cast<double>(delta.x / projectedLength) * projectedLength;
+            directionZ += static_cast<double>(delta.z / projectedLength) * projectedLength;
+        }
+    }
+    if (std::abs(directionX) + std::abs(directionZ) <= 1e-8) return {};
+    const float angle = static_cast<float>(
+        std::atan2(-directionZ, directionX) * 57.29577951308232);
+    return guidedQuadRemesh(input, resolution, angle);
+}
+
 Mesh decimateMesh(const Mesh& input, float targetRatio) {
     if (input.empty() || input.triangleCount() <= 8) {
         return input;

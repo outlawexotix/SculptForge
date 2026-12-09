@@ -1,9 +1,11 @@
 #include "app/MainWindow.hpp"
 #include "app/BrushIcons.hpp"
 #include "app/ParityWorkflows.hpp"
+#include "app/PoseRigWorkflow.hpp"
 #include "app/RadialBrushMenu.hpp"
 #include "app/UpdateDialog.hpp"
 #include "core/CommandRegistry.hpp"
+#include "core/AlphaLibrary.hpp"
 #include "core/FiberGen.hpp"
 #include "core/MeshPicker.hpp"
 #include "core/Primitives.hpp"
@@ -61,6 +63,7 @@
 #include <QToolBar>
 
 #include <array>
+#include <set>
 #include <utility>
 #include <QToolButton>
 #include <QInputDialog>
@@ -71,6 +74,7 @@
 #include <cmath>
 #include <fstream>
 #include <memory>
+#include <filesystem>
 #include <sstream>
 
 namespace sculptforge {
@@ -169,6 +173,9 @@ void MainWindow::setupUi() {
     connect(m_viewportWindow, &ViewportWindow::documentModified, this, [this]() {
         updateWindowTitleAndActions();
         updateStatusMetrics();
+    });
+    connect(m_viewportWindow, &ViewportWindow::strokeRecorded, this, [this](const QByteArray& event) {
+        if (m_recordingBrushStrokes) m_brushReplayEvents.push_back(event);
     });
     connect(m_viewportWindow, &ViewportWindow::radialMenuRequested, this,
             [this](int key) { openRadialBrushMenu(key); });
@@ -589,6 +596,68 @@ void MainWindow::setupBrushPage() {
         applyBrushUiToViewport();
     });
     root->addWidget(m_alphaCombo);
+    auto* alphaWorkshop = new QPushButton(tr("Alpha Workshop…"), panel);
+    alphaWorkshop->setToolTip(tr("Shape a radial brush profile and save or load a portable .sfalpha asset."));
+    connect(alphaWorkshop, &QPushButton::clicked, this, [this, panel]() {
+        QDialog dialog(panel);
+        dialog.setWindowTitle(tr("Brush Alpha Workshop"));
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* note = new QLabel(tr("Edit five radial falloff points from the brush center to its edge."), &dialog);
+        note->setWordWrap(true);
+        layout->addWidget(note);
+        auto* form = new QFormLayout();
+        std::array<QDoubleSpinBox*, 5> points{};
+        const std::array<double, 5> defaults{1.0, 0.95, 0.72, 0.36, 0.0};
+        for (int i = 0; i < 5; ++i) {
+            points[static_cast<std::size_t>(i)] = new QDoubleSpinBox(&dialog);
+            auto* control = points[static_cast<std::size_t>(i)];
+            control->setRange(0.0, 1.0); control->setSingleStep(0.05); control->setDecimals(2);
+            control->setValue(defaults[static_cast<std::size_t>(i)]);
+            form->addRow(tr("Profile %1").arg(i + 1), control);
+        }
+        layout->addLayout(form);
+        AlphaAsset loadedAsset;
+        AlphaMap preview;
+        auto makePreview = [&]() {
+            std::array<float, 5> profile{};
+            for (std::size_t i = 0; i < profile.size(); ++i) profile[i] = static_cast<float>(points[i]->value());
+            preview = makeRadialProfileAlpha(profile);
+        };
+        auto* assetName = new QLineEdit(tr("SculptForge Radial Alpha"), &dialog);
+        auto* buttons = new QHBoxLayout();
+        auto* save = new QPushButton(tr("Save .sfalpha"), &dialog);
+        auto* load = new QPushButton(tr("Load .sfalpha"), &dialog);
+        auto* apply = new QPushButton(tr("Apply Alpha"), &dialog);
+        buttons->addWidget(save); buttons->addWidget(load); buttons->addStretch(1); buttons->addWidget(apply);
+        layout->addWidget(assetName); layout->addLayout(buttons);
+        connect(save, &QPushButton::clicked, &dialog, [&]() {
+            makePreview();
+            const QString path = QFileDialog::getSaveFileName(&dialog, tr("Save Brush Alpha"), {}, tr("SculptForge Alpha (*.sfalpha)"));
+            if (path.isEmpty()) return;
+            AlphaAsset asset{assetName->text().trimmed().toStdString(), preview};
+            std::string error;
+            if (!writeAlphaAsset(std::filesystem::path(path.toStdWString()), asset, &error))
+                QMessageBox::warning(&dialog, tr("Alpha Save Failed"), QString::fromStdString(error));
+        });
+        connect(load, &QPushButton::clicked, &dialog, [&]() {
+            const QString path = QFileDialog::getOpenFileName(&dialog, tr("Load Brush Alpha"), {}, tr("SculptForge Alpha (*.sfalpha)"));
+            if (path.isEmpty()) return;
+            std::string error;
+            if (!readAlphaAsset(std::filesystem::path(path.toStdWString()), loadedAsset, &error)) {
+                QMessageBox::warning(&dialog, tr("Alpha Load Failed"), QString::fromStdString(error)); return;
+            }
+            preview = loadedAsset.alpha; assetName->setText(QString::fromStdString(loadedAsset.name));
+        });
+        connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
+        if (dialog.exec() != QDialog::Accepted) return;
+        makePreview();
+        m_brushSettings.alpha = loadedAsset.alpha.pixels.empty() ? std::move(preview) : std::move(loadedAsset.alpha);
+        m_brushSettings.alpha.kind = AlphaKind::CustomImage;
+        m_alphaCombo->setCurrentIndex(m_alphaCombo->findData(static_cast<int>(AlphaKind::CustomImage)));
+        applyBrushUiToViewport();
+        statusBar()->showMessage(tr("Applied brush alpha: %1").arg(assetName->text()), 3000);
+    });
+    root->addWidget(alphaWorkshop);
 
     // Radius control
     auto* radiusHeader = new QHBoxLayout();
@@ -1559,6 +1628,17 @@ void MainWindow::setupInspectorPages() {
     });
     createRoot->addWidget(poseBtn);
 
+    auto* articulatedPose = new QPushButton(tr("Articulated Pose Rig…"), createPanel);
+    articulatedPose->setToolTip(tr("Rotate shoulders, elbows, wrists, hips, and knees with smooth masked falloff."));
+    connect(articulatedPose, &QPushButton::clicked, this, [this]() {
+        if (openPoseRigWorkflow(this, m_document, [this]() {
+                if (m_viewportWindow) m_viewportWindow->syncDocument();
+            })) {
+            refreshInspectorUi(); updateWindowTitleAndActions(); updateStatusMetrics();
+        }
+    });
+    createRoot->addWidget(articulatedPose);
+
     auto* poseLibraryBtn = new QPushButton(tr("Save / Apply Named Pose..."), createPanel);
     connect(poseLibraryBtn, &QPushButton::clicked, this, [this]() {
         QSettings settings;
@@ -1735,6 +1815,9 @@ void MainWindow::setupTimeline() {
     auto* clearBtn = new QPushButton(tr("Clear"), bar);
     auto* saveReplayBtn = new QPushButton(tr("Save Replay"), bar);
     auto* loadReplayBtn = new QPushButton(tr("Load Replay"), bar);
+    auto* recordStrokesBtn = new QPushButton(tr("Record Strokes"), bar);
+    recordStrokesBtn->setCheckable(true);
+    auto* playStrokesBtn = new QPushButton(tr("Play Strokes"), bar);
 
     m_timelineSlider = new QSlider(Qt::Horizontal, bar);
     m_timelineSlider->setRange(0, static_cast<int>(m_timeline.duration() * 100.0f));
@@ -1747,6 +1830,8 @@ void MainWindow::setupTimeline() {
     row->addWidget(clearBtn);
     row->addWidget(saveReplayBtn);
     row->addWidget(loadReplayBtn);
+    row->addWidget(recordStrokesBtn);
+    row->addWidget(playStrokesBtn);
     row->addWidget(m_timelineSlider, 1);
     row->addWidget(m_timelineTimeLabel);
 
@@ -1770,12 +1855,32 @@ void MainWindow::setupTimeline() {
 
     connect(clearBtn, &QPushButton::clicked, this, [this]() {
         m_timeline.clear();
+        m_brushReplayEvents.clear();
         statusBar()->showMessage(tr("Cleared timeline keyframes"), 2500);
     });
 
+    connect(recordStrokesBtn, &QPushButton::toggled, this, [this, recordStrokesBtn](bool enabled) {
+        m_recordingBrushStrokes = enabled;
+        if (m_viewportWindow) m_viewportWindow->setStrokeRecording(enabled);
+        recordStrokesBtn->setText(enabled ? tr("Recording…") : tr("Record Strokes"));
+        if (enabled) m_brushReplayEvents.clear();
+    });
+
+    connect(playStrokesBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_viewportWindow || m_brushReplayEvents.empty()) {
+            statusBar()->showMessage(tr("Load or record a stroke replay first"), 2500);
+            return;
+        }
+        int applied = 0;
+        for (const QByteArray& event : m_brushReplayEvents)
+            if (m_viewportWindow->replayRecordedStroke(event)) ++applied;
+        refreshInspectorUi(); updateWindowTitleAndActions(); updateStatusMetrics();
+        statusBar()->showMessage(tr("Replayed %1 sculpt strokes").arg(applied), 3500);
+    });
+
     connect(saveReplayBtn, &QPushButton::clicked, this, [this]() {
-        if (m_timeline.keyframes().empty()) {
-            QMessageBox::information(this, tr("Session Replay"), tr("Add timeline keys before saving a replay."));
+        if (m_timeline.keyframes().empty() && m_brushReplayEvents.empty()) {
+            QMessageBox::information(this, tr("Session Replay"), tr("Add timeline keys or record brush strokes before saving a replay."));
             return;
         }
         const QString path = QFileDialog::getSaveFileName(this, tr("Save Session Replay"), {},
@@ -1791,10 +1896,11 @@ void MainWindow::setupTimeline() {
                                     {QStringLiteral("scale"), vector(key.transform.scale)}});
         }
         const QJsonObject replay{{QStringLiteral("format"), QStringLiteral("SculptForgeReplay")},
-                                 {QStringLiteral("version"), 1},
+                                 {QStringLiteral("version"), 2},
                                  {QStringLiteral("duration"), m_timeline.duration()},
                                  {QStringLiteral("document"), QString::fromStdString(m_document.name())},
-                                 {QStringLiteral("keyframes"), keys}};
+                                 {QStringLiteral("keyframes"), keys},
+                                 {QStringLiteral("strokes"), [&]() { QJsonArray events; for (const auto& event : m_brushReplayEvents) events.append(QJsonDocument::fromJson(event).object()); return events; }()}};
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) ||
             file.write(QJsonDocument(replay).toJson(QJsonDocument::Indented)) < 0 || !file.commit()) {
@@ -1817,9 +1923,11 @@ void MainWindow::setupTimeline() {
         const QJsonDocument json = QJsonDocument::fromJson(file.readAll(), &parseError);
         const QJsonObject replay = json.object();
         const QJsonArray keys = replay.value(QStringLiteral("keyframes")).toArray();
+        const QJsonArray strokes = replay.value(QStringLiteral("strokes")).toArray();
+        const int version = replay.value(QStringLiteral("version")).toInt();
         if (parseError.error != QJsonParseError::NoError ||
             replay.value(QStringLiteral("format")).toString() != QStringLiteral("SculptForgeReplay") ||
-            replay.value(QStringLiteral("version")).toInt() != 1 || keys.isEmpty()) {
+            (version != 1 && version != 2) || (keys.isEmpty() && strokes.isEmpty())) {
             QMessageBox::warning(this, tr("Session Replay"), tr("This replay file is invalid or unsupported."));
             return;
         }
@@ -1848,11 +1956,17 @@ void MainWindow::setupTimeline() {
             if (!m_document.findSubToolById(id)) continue;
             loaded.setKeyframe(static_cast<float>(item.value(QStringLiteral("time")).toDouble()), id, transform);
         }
-        if (loaded.keyframes().empty()) {
+        if (loaded.keyframes().empty() && strokes.isEmpty()) {
             QMessageBox::warning(this, tr("Session Replay"), tr("This replay has no tracks for the current document."));
             return;
         }
         m_timeline = std::move(loaded);
+        m_brushReplayEvents.clear();
+        for (const QJsonValue& stroke : strokes) {
+            const QJsonObject item = stroke.toObject();
+            if (!item.value(QStringLiteral("brush")).isObject() || !item.value(QStringLiteral("samples")).isArray()) continue;
+            m_brushReplayEvents.push_back(QJsonDocument(item).toJson(QJsonDocument::Compact));
+        }
         m_timelineSlider->setMaximum(static_cast<int>(m_timeline.duration() * 100.0f));
         m_timelineSlider->setValue(0);
         statusBar()->showMessage(tr("Loaded replay for %1").arg(QString::fromStdString(m_document.name())), 3000);
@@ -2738,24 +2852,53 @@ void MainWindow::onBakePolypaintTexture() {
         updateWindowTitleAndActions();
     }
     const QString path = QFileDialog::getSaveFileName(
-        this, tr("Bake Polypaint Texture"), QString(), tr("PNG Image (*.png)"));
+        this, tr("Bake UDIM Polypaint Textures"), QStringLiteral("SculptForge_Color.png"),
+        tr("PNG Image (*.png)"));
     if (path.isEmpty()) return;
 
-    const TextureImage tex = bakeVertexColorToTexture(m_document.mesh(), 1024, 1024);
-    if (tex.empty()) {
-        QMessageBox::warning(this, tr("Bake Failed"), tr("Could not bake vertex colors to texture."));
+    const Mesh& mesh = m_document.mesh();
+    if (mesh.uvs.size() != mesh.vertexCount()) {
+        QMessageBox::warning(this, tr("Bake Failed"), tr("The active mesh does not have valid UVs."));
         return;
     }
-    QImage img(tex.rgba.data(),
-               static_cast<int>(tex.width),
-               static_cast<int>(tex.height),
-               static_cast<int>(tex.width * 4u),
-               QImage::Format_RGBA8888);
-    if (!img.save(path)) {
-        QMessageBox::warning(this, tr("Bake Failed"), tr("Could not save PNG image."));
-    } else {
-        statusBar()->showMessage(tr("Baked 1024x1024 polypaint texture"), 3000);
+
+    std::set<std::pair<std::int32_t, std::int32_t>> tiles;
+    for (std::size_t triangle = 0; triangle < mesh.triangleCount(); ++triangle) {
+        const std::size_t offset = triangle * 3u;
+        const auto i0 = mesh.indices[offset];
+        const auto i1 = mesh.indices[offset + 1u];
+        const auto i2 = mesh.indices[offset + 2u];
+        if (i0 >= mesh.uvs.size() || i1 >= mesh.uvs.size() || i2 >= mesh.uvs.size()) continue;
+        const float u = (mesh.uvs[i0].u + mesh.uvs[i1].u + mesh.uvs[i2].u) / 3.0f;
+        const float v = (mesh.uvs[i0].v + mesh.uvs[i1].v + mesh.uvs[i2].v) / 3.0f;
+        const auto tileU = static_cast<std::int32_t>(std::floor(u));
+        const auto tileV = static_cast<std::int32_t>(std::floor(v));
+        if (tileU >= 0 && tileU < 10 && tileV >= 0) tiles.emplace(tileU, tileV);
     }
+    if (tiles.empty()) {
+        QMessageBox::warning(this, tr("Bake Failed"), tr("No UDIM tiles contain mesh faces."));
+        return;
+    }
+
+    const QFileInfo outputInfo(path);
+    const QString baseName = outputInfo.completeBaseName();
+    const QString extension = outputInfo.suffix().isEmpty() ? QStringLiteral("png") : outputInfo.suffix();
+    for (const auto& [tileU, tileV] : tiles) {
+        const auto tileNumber = 1001 + tileU + tileV * 10;
+        const TextureImage texture = bakeVertexColorToTexture(mesh, 1024, 1024, tileU, tileV);
+        if (texture.empty()) continue;
+        QImage image(texture.rgba.data(), static_cast<int>(texture.width),
+                     static_cast<int>(texture.height), static_cast<int>(texture.width * 4u),
+                     QImage::Format_RGBA8888);
+        const QString tilePath = outputInfo.path() + QLatin1Char('/') + baseName +
+            QStringLiteral("_%1.%2").arg(tileNumber).arg(extension);
+        if (!image.save(tilePath)) {
+            QMessageBox::warning(this, tr("Bake Failed"),
+                tr("Could not save UDIM tile %1 to %2.").arg(tileNumber).arg(tilePath));
+            return;
+        }
+    }
+    statusBar()->showMessage(tr("Baked %1 UDIM polypaint texture tile(s)").arg(tiles.size()), 3000);
 }
 
 void MainWindow::onRenderStillImage() {

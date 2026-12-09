@@ -111,7 +111,9 @@ Mesh unwrapMeshBoxAtlas(const Mesh& input) {
 
 TextureImage bakeVertexColorToTexture(const Mesh& mesh,
                                       std::uint32_t width,
-                                      std::uint32_t height) {
+                                      std::uint32_t height,
+                                      std::int32_t tileU,
+                                      std::int32_t tileV) {
     TextureImage img;
     if (mesh.empty() || mesh.uvs.size() != mesh.vertices.size()) {
         return img;
@@ -155,16 +157,27 @@ TextureImage bakeVertexColorToTexture(const Mesh& mesh,
         const float x2 = mesh.uvs[i2].u * fw;
         const float y2 = (1.0f - mesh.uvs[i2].v) * fh;
 
-        const float area = edgeFn(x0, y0, x1, y1, x2, y2);
+        const float centerU = (mesh.uvs[i0].u + mesh.uvs[i1].u + mesh.uvs[i2].u) / 3.0f;
+        const float centerV = (mesh.uvs[i0].v + mesh.uvs[i1].v + mesh.uvs[i2].v) / 3.0f;
+        if (static_cast<std::int32_t>(std::floor(centerU)) != tileU ||
+            static_cast<std::int32_t>(std::floor(centerV)) != tileV) {
+            continue;
+        }
+        const float xOffset = static_cast<float>(tileU) * fw;
+        const float yOffset = static_cast<float>(tileV) * fh;
+        const float localX0 = x0 - xOffset, localX1 = x1 - xOffset, localX2 = x2 - xOffset;
+        const float localY0 = y0 + yOffset, localY1 = y1 + yOffset, localY2 = y2 + yOffset;
+
+        const float area = edgeFn(localX0, localY0, localX1, localY1, localX2, localY2);
         if (std::abs(area) < 1e-6f) {
             continue;
         }
         const float invArea = 1.0f / area;
 
-        const int minX = std::max(0, static_cast<int>(std::floor(std::min({x0, x1, x2}))));
-        const int maxX = std::min(static_cast<int>(img.width) - 1, static_cast<int>(std::ceil(std::max({x0, x1, x2}))));
-        const int minY = std::max(0, static_cast<int>(std::floor(std::min({y0, y1, y2}))));
-        const int maxY = std::min(static_cast<int>(img.height) - 1, static_cast<int>(std::ceil(std::max({y0, y1, y2}))));
+        const int minX = std::max(0, static_cast<int>(std::floor(std::min({localX0, localX1, localX2}))));
+        const int maxX = std::min(static_cast<int>(img.width) - 1, static_cast<int>(std::ceil(std::max({localX0, localX1, localX2}))));
+        const int minY = std::max(0, static_cast<int>(std::floor(std::min({localY0, localY1, localY2}))));
+        const int maxY = std::min(static_cast<int>(img.height) - 1, static_cast<int>(std::ceil(std::max({localY0, localY1, localY2}))));
 
         const Vec3 c0 = (i0 < mesh.colors.size()) ? mesh.colors[i0] : Mesh::kDefaultClayColor;
         const Vec3 c1 = (i1 < mesh.colors.size()) ? mesh.colors[i1] : Mesh::kDefaultClayColor;
@@ -174,9 +187,9 @@ TextureImage bakeVertexColorToTexture(const Mesh& mesh,
             const float fy = static_cast<float>(py) + 0.5f;
             for (int px = minX; px <= maxX; ++px) {
                 const float fx = static_cast<float>(px) + 0.5f;
-                const float w0 = edgeFn(x1, y1, x2, y2, fx, fy) * invArea;
-                const float w1 = edgeFn(x2, y2, x0, y0, fx, fy) * invArea;
-                const float w2 = edgeFn(x0, y0, x1, y1, fx, fy) * invArea;
+                const float w0 = edgeFn(localX1, localY1, localX2, localY2, fx, fy) * invArea;
+                const float w1 = edgeFn(localX2, localY2, localX0, localY0, fx, fy) * invArea;
+                const float w2 = edgeFn(localX0, localY0, localX1, localY1, fx, fy) * invArea;
                 if (w0 >= -1e-4f && w1 >= -1e-4f && w2 >= -1e-4f) {
                     const Vec3 col = c0 * std::max(0.0f, w0) + c1 * std::max(0.0f, w1) + c2 * std::max(0.0f, w2);
                     const std::size_t pIdx = static_cast<std::size_t>(py) * img.width + static_cast<std::size_t>(px);

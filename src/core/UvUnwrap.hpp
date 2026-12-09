@@ -24,6 +24,8 @@ Mesh unwrapMeshBoxAtlas(const Mesh& input);
 // Bakes per-vertex polypaint colors into an RGBA8 texture in UV space with edge dilation.
 TextureImage bakeVertexColorToTexture(const Mesh& mesh,
                                       std::uint32_t width = 1024,
-                                      std::uint32_t height = 1024);
+                                      std::uint32_t height = 1024,
+                                      std::int32_t tileU = 0,
+                                      std::int32_t tileV = 0);
 
 }  // namespace sculptforge

@@ -39,6 +39,8 @@ std::vector<UvIsland> findUvIslands(const Mesh& mesh, float tolerance = 1e-5f);
 // Deterministic shelf packer. It keeps each chart's shape and relative texel density,
 // normalizes the result into the 0-1 tile, and leaves paddingPixels at the borders.
 bool packUvIslands(Mesh& mesh, const UvPackOptions& options = {});
+// Packs islands independently inside their current UDIM tile, preserving tile assignments.
+bool packUvIslandsByUdim(Mesh& mesh, const UvPackOptions& options = {});
 
 // Cuts UV connectivity across sharp geometric edges by splitting chart vertices.
 // Existing UV coordinates are retained so charts can be arranged in UV Studio.

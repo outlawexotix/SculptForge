@@ -9,6 +9,7 @@
 #include "core/SceneSettings.hpp"
 
 #include <QMainWindow>
+#include <QByteArray>
 #include <QTimer>
 #include <vector>
 
@@ -102,6 +103,8 @@ private:
     QTimer m_timelineTimer;
     float m_timelineTime = 0.0f;
     bool m_timelinePlaying = false;
+    bool m_recordingBrushStrokes = false;
+    std::vector<QByteArray> m_brushReplayEvents;
 
     QWidget* m_viewportHost = nullptr;
     ViewportWindow* m_viewportWindow = nullptr;

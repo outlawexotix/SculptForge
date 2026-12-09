@@ -61,6 +61,7 @@ void StrokeSession::begin(Document& document, const BrushSettings& settings) {
     m_moveInitialized = false;
     m_moveAnchor = {};
     m_moveWeights.clear();
+    m_samples.clear();
 }
 
 bool StrokeSession::step(const StrokeSample& sample) {
@@ -70,6 +71,7 @@ bool StrokeSession::step(const StrokeSample& sample) {
     if (!isFinite(sample.position) || !isFinite(sample.normal) || !std::isfinite(sample.pressure)) {
         return false;
     }
+    m_samples.push_back(sample);
 
     const float baseRadius = std::clamp(m_settings.radius, 0.0f, 100.0f);
     const float strength = std::clamp(m_settings.strength, 0.0f, 1.0f);
@@ -387,6 +389,7 @@ std::vector<VertexDelta> StrokeSession::end() {
         m_originalColors.clear();
         m_moveWeights.clear();
         m_moveInitialized = false;
+        m_samples.clear();
         return deltas;
     }
 
@@ -411,6 +414,7 @@ std::vector<VertexDelta> StrokeSession::end() {
     m_moveWeights.clear();
     m_moveInitialized = false;
     m_document = nullptr;
+    m_samples.clear();
     return deltas;
 }
 
@@ -421,6 +425,7 @@ std::optional<UndoAction> StrokeSession::endAction() {
         m_originalColors.clear();
         m_moveWeights.clear();
         m_moveInitialized = false;
+        m_samples.clear();
         return std::nullopt;
     }
 
@@ -444,6 +449,7 @@ std::optional<UndoAction> StrokeSession::endAction() {
         m_moveWeights.clear();
         m_moveInitialized = false;
         m_document = nullptr;
+        m_samples.clear();
         if (deltas.empty()) {
             return std::nullopt;
         }
@@ -467,6 +473,7 @@ std::optional<UndoAction> StrokeSession::endAction() {
         m_moveWeights.clear();
         m_moveInitialized = false;
         m_document = nullptr;
+        m_samples.clear();
         if (deltas.empty()) {
             return std::nullopt;
         }

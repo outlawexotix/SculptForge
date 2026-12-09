@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <queue>
 #include <unordered_map>
@@ -286,6 +287,72 @@ bool packUvIslands(Mesh& mesh, const UvPackOptions& options) {
             }
         }
     }
+    return true;
+}
+
+bool packUvIslandsByUdim(Mesh& mesh, const UvPackOptions& options) {
+    if (mesh.empty() || mesh.uvs.size() != mesh.vertices.size()) return false;
+    const auto islands = findUvIslands(mesh);
+    if (islands.empty()) return false;
+    struct TileIsland { std::size_t island; int u; int v; };
+    std::map<std::pair<int, int>, std::vector<TileIsland>> tiles;
+    for (std::size_t i = 0; i < islands.size(); ++i) {
+        const auto& b = islands[i].bounds;
+        const int u = static_cast<int>(std::floor((b.minU + b.maxU) * 0.5f));
+        const int v = static_cast<int>(std::floor((b.minV + b.maxV) * 0.5f));
+        tiles[{u, v}].push_back({i, u, v});
+    }
+    const float pad = std::clamp(static_cast<float>(options.paddingPixels) /
+                                 static_cast<float>(std::max(1u, options.textureResolution)), 0.0001f, 0.15f);
+    const float usable = 1.0f - 2.0f * pad;
+    auto packedMesh = mesh;
+    for (const auto& [tile, members] : tiles) {
+        std::vector<PackItem> base;
+        double area = 0.0;
+        for (const TileIsland& member : members) {
+            const auto& island = islands[member.island];
+            if (island.surfaceArea <= 1e-18 || island.uvArea <= 1e-18) return false;
+            const float density = static_cast<float>(std::sqrt(island.surfaceArea / island.uvArea));
+            PackItem item;
+            item.island = member.island;
+            item.localMinU = island.bounds.minU;
+            item.localMinV = island.bounds.minV;
+            item.width = std::max(island.bounds.width(), 1e-7f) * density;
+            item.height = std::max(island.bounds.height(), 1e-7f) * density;
+            area += static_cast<double>(item.width) * item.height;
+            base.push_back(item);
+        }
+        if (area <= 0.0) return false;
+        float lo = 0.0f, hi = static_cast<float>(std::sqrt((usable * usable) / area) * 1.5);
+        std::vector<PackItem> best;
+        for (int pass = 0; pass < 36; ++pass) {
+            const float scale = (lo + hi) * 0.5f;
+            auto candidate = base;
+            for (auto& item : candidate) { item.width *= scale; item.height *= scale; }
+            std::stable_sort(candidate.begin(), candidate.end(), [](const PackItem& a, const PackItem& b) {
+                const float aa = std::max(a.width, a.height), bb = std::max(b.width, b.height);
+                return aa == bb ? a.island < b.island : aa > bb;
+            });
+            if (shelfPlace(candidate, 1.0f, pad, options.allowQuarterTurn)) { lo = scale; best = std::move(candidate); }
+            else hi = scale;
+        }
+        if (best.empty()) return false;
+        for (const PackItem& item : best) {
+            const auto& island = islands[item.island];
+            const float srcW = std::max(island.bounds.width(), 1e-7f);
+            const float srcH = std::max(island.bounds.height(), 1e-7f);
+            const float chartScale = item.width / srcW;
+            for (const auto vertex : island.vertices) {
+                const float u = mesh.uvs[vertex].u - island.bounds.minU;
+                const float vv = mesh.uvs[vertex].v - island.bounds.minV;
+                const Vec2 local = item.rotated
+                    ? Vec2{item.x + (srcH - vv) * chartScale, item.y + u * chartScale}
+                    : Vec2{item.x + u * chartScale, item.y + vv * chartScale};
+                packedMesh.uvs[vertex] = {local.u + static_cast<float>(tile.first), local.v + static_cast<float>(tile.second)};
+            }
+        }
+    }
+    mesh.uvs = std::move(packedMesh.uvs);
     return true;
 }
 

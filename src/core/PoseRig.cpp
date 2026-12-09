@@ -76,6 +76,64 @@ bool poseRotateUnmasked(Document& document,
     return true;
 }
 
+bool poseRotateJoint(Document& document, PoseJoint joint, int side,
+                     float angleDegrees, bool recordUndo) {
+    if (document.subTools().empty() || (side != -1 && side != 1) ||
+        !std::isfinite(angleDegrees) || std::abs(angleDegrees) < 1e-4f) {
+        return false;
+    }
+    SubTool& tool = document.activeSubTool();
+    Mesh& mesh = tool.mesh;
+    if (mesh.empty()) return false;
+    ensureAttributes(mesh);
+    recomputeBounds(mesh);
+    const float height = mesh.bounds.max.y - mesh.bounds.min.y;
+    const float width = mesh.bounds.max.x - mesh.bounds.min.x;
+    if (!std::isfinite(height) || !std::isfinite(width) || height <= 1e-4f || width <= 1e-4f)
+        return false;
+
+    const float midX = (mesh.bounds.min.x + mesh.bounds.max.x) * 0.5f;
+    const float minY = mesh.bounds.min.y;
+    float xFraction = 0.0f;
+    float yFraction = 0.0f;
+    float radiusFraction = 0.0f;
+    switch (joint) {
+        case PoseJoint::Shoulder: xFraction = 0.20f; yFraction = 0.88f; radiusFraction = 0.19f; break;
+        case PoseJoint::Elbow:    xFraction = 0.36f; yFraction = 0.76f; radiusFraction = 0.17f; break;
+        case PoseJoint::Wrist:    xFraction = 0.48f; yFraction = 0.64f; radiusFraction = 0.15f; break;
+        case PoseJoint::Hip:      xFraction = 0.10f; yFraction = 0.49f; radiusFraction = 0.22f; break;
+        case PoseJoint::Knee:     xFraction = 0.105f; yFraction = 0.28f; radiusFraction = 0.17f; break;
+    }
+    const Vec3 pivot{midX + static_cast<float>(side) * width * xFraction,
+                     minY + height * yFraction,
+                     mesh.bounds.center().z};
+    const float radius = height * radiusFraction;
+    const float angle = angleDegrees * kDegToRad;
+    const Vec3 axis{0.0f, 0.0f, 1.0f};
+    std::vector<VertexDelta> deltas;
+    deltas.reserve(mesh.vertices.size() / 4u);
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const float maskWeight = 1.0f - std::clamp(mesh.masks[i], 0.0f, 1.0f);
+        if (maskWeight <= 1e-5f) continue;
+        const Vec3 before = mesh.vertices[i];
+        const float distance = length(before - pivot);
+        const float regionWeight = smoothstep01((radius - distance) / std::max(radius * 0.28f, 1e-5f));
+        const float weight = maskWeight * regionWeight;
+        if (weight <= 1e-5f) continue;
+        const Vec3 rel = before - pivot;
+        const Vec3 after = pivot + rotateAroundAxis(rel, axis, angle * weight);
+        if (isFinite(after) && after != before) {
+            mesh.vertices[i] = after;
+            deltas.push_back(VertexDelta{static_cast<std::uint32_t>(i), before, after});
+        }
+    }
+    if (deltas.empty()) return false;
+    rebuildDerivedData(mesh);
+    document.notifyGeometryChanged();
+    if (recordUndo) document.history().push(std::move(deltas), tool.id);
+    return true;
+}
+
 void Timeline::setDuration(float seconds) noexcept {
     if (std::isfinite(seconds)) {
         m_duration = std::clamp(seconds, 0.5f, 300.0f);
