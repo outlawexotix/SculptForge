@@ -7,6 +7,9 @@
 #include <QPointingDevice>
 #include <QResizeEvent>
 #include <QTabletEvent>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -346,6 +349,35 @@ void ViewportWindow::movePointer(const QPointF& pos, const PointerKinematics& ki
 
 void ViewportWindow::endPointer() {
     if (m_mode == InteractionMode::Sculpt && m_document && m_strokeSession.active()) {
+        if (m_recordStrokeEvents && m_strokeSession.recordedSamples().size() > 0) {
+            const BrushSettings& settings = m_strokeSession.recordedSettings();
+            QJsonArray samples;
+            for (const StrokeSample& sample : m_strokeSession.recordedSamples()) {
+                samples.append(QJsonObject{{QStringLiteral("p"), QJsonArray{sample.position.x, sample.position.y, sample.position.z}},
+                    {QStringLiteral("n"), QJsonArray{sample.normal.x, sample.normal.y, sample.normal.z}},
+                    {QStringLiteral("pressure"), sample.pressure}, {QStringLiteral("time"), sample.timestampSeconds},
+                    {QStringLiteral("tiltX"), sample.tiltXDegrees}, {QStringLiteral("tiltY"), sample.tiltYDegrees},
+                    {QStringLiteral("rotation"), sample.rotationDegrees}, {QStringLiteral("eraser"), sample.isEraser}});
+            }
+            QByteArray alphaBytes;
+            alphaBytes.reserve(static_cast<qsizetype>(settings.alpha.pixels.size()));
+            for (float value : settings.alpha.pixels) alphaBytes.append(static_cast<char>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f)));
+            const QJsonObject brush{{QStringLiteral("kind"), static_cast<int>(settings.kind)},
+                {QStringLiteral("radius"), settings.radius}, {QStringLiteral("strength"), settings.strength},
+                {QStringLiteral("mirror"), settings.mirrorX}, {QStringLiteral("pressure"), settings.pressureSensitivity},
+                {QStringLiteral("pressureRadius"), settings.pressureAffectsRadius}, {QStringLiteral("gamma"), settings.pressureGamma},
+                {QStringLiteral("tiltAlpha"), settings.tiltRotatesAlpha}, {QStringLiteral("invert"), settings.invertStroke},
+                {QStringLiteral("eraserMode"), static_cast<int>(settings.eraserMode)},
+                {QStringLiteral("paint"), QJsonArray{settings.paintColor.x, settings.paintColor.y, settings.paintColor.z}},
+                {QStringLiteral("alphaKind"), static_cast<int>(settings.alpha.kind)},
+                {QStringLiteral("alphaWidth"), static_cast<int>(settings.alpha.width)},
+                {QStringLiteral("alphaHeight"), static_cast<int>(settings.alpha.height)},
+                {QStringLiteral("alphaPixels"), QString::fromLatin1(alphaBytes.toBase64())}};
+            emit strokeRecorded(QJsonDocument(QJsonObject{{QStringLiteral("subtool"), static_cast<qint64>(m_document->activeSubTool().id)},
+                {QStringLiteral("vertices"), static_cast<qint64>(m_document->mesh().vertexCount())},
+                {QStringLiteral("triangles"), static_cast<qint64>(m_document->mesh().triangleCount())},
+                {QStringLiteral("brush"), brush}, {QStringLiteral("samples"), samples}}).toJson(QJsonDocument::Compact));
+        }
         if (auto action = m_strokeSession.endAction(); action.has_value()) {
             if (m_document->history().pushAction(std::move(*action))) {
                 m_picker.refit(m_document->activeSubTool().mesh);
@@ -355,6 +387,68 @@ void ViewportWindow::endPointer() {
     }
     m_strokeInput.reset();
     m_mode = InteractionMode::None;
+}
+
+bool ViewportWindow::replayRecordedStroke(const QByteArray& json) {
+    if (!m_document || m_document->mesh().empty()) return false;
+    QJsonParseError parseError;
+    const QJsonDocument parsed = QJsonDocument::fromJson(json, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !parsed.isObject()) return false;
+    const QJsonObject event = parsed.object();
+    const auto subToolId = static_cast<std::uint64_t>(event.value(QStringLiteral("subtool")).toDouble());
+    std::size_t subToolIndex = m_document->subTools().size();
+    for (std::size_t i = 0; i < m_document->subTools().size(); ++i) {
+        if (m_document->subTools()[i].id == subToolId) { subToolIndex = i; break; }
+    }
+    if (subToolIndex >= m_document->subTools().size() ||
+        event.value(QStringLiteral("vertices")).toDouble() != static_cast<double>(m_document->subTools()[subToolIndex].mesh.vertexCount()) ||
+        event.value(QStringLiteral("triangles")).toDouble() != static_cast<double>(m_document->subTools()[subToolIndex].mesh.triangleCount())) return false;
+    m_document->setActiveSubTool(subToolIndex);
+    const QJsonObject brush = event.value(QStringLiteral("brush")).toObject();
+    const QJsonArray samples = event.value(QStringLiteral("samples")).toArray();
+    if (samples.isEmpty()) return false;
+    for (const QJsonValue& value : samples) {
+        const QJsonObject item = value.toObject();
+        if (item.value(QStringLiteral("p")).toArray().size() != 3 ||
+            item.value(QStringLiteral("n")).toArray().size() != 3) return false;
+    }
+    BrushSettings settings;
+    settings.kind = static_cast<BrushKind>(brush.value(QStringLiteral("kind")).toInt());
+    settings.radius = static_cast<float>(brush.value(QStringLiteral("radius")).toDouble());
+    settings.strength = static_cast<float>(brush.value(QStringLiteral("strength")).toDouble());
+    settings.mirrorX = brush.value(QStringLiteral("mirror")).toBool();
+    settings.pressureSensitivity = brush.value(QStringLiteral("pressure")).toBool();
+    settings.pressureAffectsRadius = brush.value(QStringLiteral("pressureRadius")).toBool();
+    settings.pressureGamma = static_cast<float>(brush.value(QStringLiteral("gamma")).toDouble(1.0));
+    settings.tiltRotatesAlpha = brush.value(QStringLiteral("tiltAlpha")).toBool();
+    settings.invertStroke = brush.value(QStringLiteral("invert")).toBool();
+    settings.eraserMode = static_cast<EraserMode>(brush.value(QStringLiteral("eraserMode")).toInt());
+    const QJsonArray paint = brush.value(QStringLiteral("paint")).toArray();
+    if (paint.size() == 3) settings.paintColor = {static_cast<float>(paint[0].toDouble()), static_cast<float>(paint[1].toDouble()), static_cast<float>(paint[2].toDouble())};
+    settings.alpha.kind = static_cast<AlphaKind>(brush.value(QStringLiteral("alphaKind")).toInt());
+    settings.alpha.width = static_cast<std::uint32_t>(brush.value(QStringLiteral("alphaWidth")).toInt());
+    settings.alpha.height = static_cast<std::uint32_t>(brush.value(QStringLiteral("alphaHeight")).toInt());
+    const QByteArray alphaBytes = QByteArray::fromBase64(brush.value(QStringLiteral("alphaPixels")).toString().toLatin1());
+    settings.alpha.pixels.reserve(static_cast<std::size_t>(alphaBytes.size()));
+    for (unsigned char byte : alphaBytes) settings.alpha.pixels.push_back(static_cast<float>(byte) / 255.0f);
+    if (static_cast<int>(settings.kind) > static_cast<int>(BrushKind::Paint)) return false;
+    m_strokeSession.begin(*m_document, settings);
+    for (const QJsonValue& value : samples) {
+        const QJsonObject item = value.toObject();
+        const QJsonArray p = item.value(QStringLiteral("p")).toArray();
+        const QJsonArray n = item.value(QStringLiteral("n")).toArray();
+        const StrokeSample sample{{static_cast<float>(p[0].toDouble()), static_cast<float>(p[1].toDouble()), static_cast<float>(p[2].toDouble())},
+            {static_cast<float>(n[0].toDouble()), static_cast<float>(n[1].toDouble()), static_cast<float>(n[2].toDouble())},
+            static_cast<float>(item.value(QStringLiteral("pressure")).toDouble(1.0)), item.value(QStringLiteral("time")).toDouble(),
+            static_cast<float>(item.value(QStringLiteral("tiltX")).toDouble()), static_cast<float>(item.value(QStringLiteral("tiltY")).toDouble()),
+            static_cast<float>(item.value(QStringLiteral("rotation")).toDouble()), item.value(QStringLiteral("eraser")).toBool()};
+        m_strokeSession.step(sample);
+    }
+    const auto action = m_strokeSession.endAction();
+    if (!action || !m_document->history().pushAction(std::move(*action))) return false;
+    syncDocument();
+    emit documentModified();
+    return true;
 }
 
 void ViewportWindow::mousePressEvent(QMouseEvent* event) {

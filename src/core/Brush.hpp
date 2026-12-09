@@ -67,6 +67,8 @@ public:
     std::optional<UndoAction> endAction();
 
     [[nodiscard]] bool active() const noexcept { return m_document != nullptr; }
+    [[nodiscard]] const BrushSettings& recordedSettings() const noexcept { return m_settings; }
+    [[nodiscard]] const std::vector<StrokeSample>& recordedSamples() const noexcept { return m_samples; }
 
 private:
     struct MoveWeight {
@@ -86,6 +88,7 @@ private:
     bool m_moveInitialized = false;
     Vec3 m_moveAnchor{};
     std::vector<MoveWeight> m_moveWeights;
+    std::vector<StrokeSample> m_samples;
 };
 
 }  // namespace sculptforge

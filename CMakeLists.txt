@@ -56,6 +56,8 @@ add_library(SculptForgeCore STATIC
     src/core/SubTool.cpp
     src/core/Alpha.hpp
     src/core/Alpha.cpp
+    src/core/AlphaLibrary.hpp
+    src/core/AlphaLibrary.cpp
     src/core/Brush.hpp
     src/core/Brush.cpp
     src/core/UndoHistory.hpp
@@ -326,6 +328,8 @@ qt_add_executable(SculptForge
     src/app/UpdateDialog.cpp
     src/app/ParityWorkflows.hpp
     src/app/ParityWorkflows.cpp
+    src/app/PoseRigWorkflow.hpp
+    src/app/PoseRigWorkflow.cpp
     src/app/MainWindow.hpp
     src/app/MainWindow.cpp
     src/viewport/Camera.hpp

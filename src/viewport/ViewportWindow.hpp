@@ -9,6 +9,7 @@
 #include "viewport/StrokeInput.hpp"
 
 #include <QElapsedTimer>
+#include <QByteArray>
 #include <QPointF>
 #include <QWindow>
 
@@ -38,6 +39,8 @@ public:
     void setBrushSettings(const BrushSettings& settings) noexcept { m_brushSettings = settings; }
     [[nodiscard]] const BrushSettings& brushSettings() const noexcept { return m_brushSettings; }
     void setNavigationPreset(NavigationPreset preset) noexcept { m_navPreset = preset; }
+    void setStrokeRecording(bool enabled) noexcept { m_recordStrokeEvents = enabled; }
+    bool replayRecordedStroke(const QByteArray& json);
 
     [[nodiscard]] Camera& camera() noexcept { return m_camera; }
     [[nodiscard]] const Camera& camera() const noexcept { return m_camera; }
@@ -47,6 +50,7 @@ signals:
     void documentModified();
     void penTelemetryChanged(float pressure, float tiltX, float tiltY, bool isEraser, bool active);
     void radialMenuRequested(int holdKey);
+    void strokeRecorded(const QByteArray& json);
 
 protected:
     void exposeEvent(QExposeEvent* event) override;
@@ -92,6 +96,7 @@ private:
     InteractionMode m_mode = InteractionMode::None;
     QPointF m_lastPointerPos;
     bool m_tabletActive = false;
+    bool m_recordStrokeEvents = false;
 
     bool m_rendererReady = false;
     bool m_initFailed = false;

@@ -17,6 +17,19 @@ bool poseRotateUnmasked(Document& document,
                         float angleDegrees,
                         bool recordUndo = true);
 
+enum class PoseJoint {
+    Shoulder,
+    Elbow,
+    Wrist,
+    Hip,
+    Knee,
+};
+
+// Rotates a local region around a mannequin joint. Side is -1 for left, +1 for right.
+// Vertex masks blend the rotation back to the untouched surface.
+bool poseRotateJoint(Document& document, PoseJoint joint, int side,
+                     float angleDegrees, bool recordUndo = true);
+
 struct Keyframe {
     float timeSeconds = 0.0f;
     std::uint64_t subToolId = 0;
