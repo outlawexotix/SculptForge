@@ -46,6 +46,7 @@ signals:
     void rendererInitFailed(const QString& errorMessage);
     void documentModified();
     void penTelemetryChanged(float pressure, float tiltX, float tiltY, bool isEraser, bool active);
+    void radialMenuRequested(int holdKey);
 
 protected:
     void exposeEvent(QExposeEvent* event) override;
@@ -56,6 +57,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     enum class InteractionMode {

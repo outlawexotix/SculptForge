@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/AutosaveManager.hpp"
+#include "app/UpdateManager.hpp"
 #include "app/UserPreferences.hpp"
 #include "core/Brush.hpp"
 #include "core/Document.hpp"
@@ -21,10 +22,14 @@ class QListWidget;
 class QListWidgetItem;
 class QPushButton;
 class QSlider;
+class QTabWidget;
+class QToolButton;
+class QVBoxLayout;
 class QWidget;
 
 namespace sculptforge {
 
+class RadialBrushMenu;
 class ViewportWindow;
 
 class MainWindow final : public QMainWindow {
@@ -38,15 +43,22 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     void setupUi();
     void setupMenusAndToolbar();
-    void setupBrushDock();
-    void setupInspectorDock();
-    void setupTimelineDock();
+    void setupBrushPage();
+    void setupInspectorPages();
+    void setupTimeline();
+    void setupWorkspaceControls();
+    void positionFloatingPanels();
     void openCommandConsole();
     void openCommandSearch();
+    void openRadialBrushMenu(int holdKey = 0);
+    void openCheckForUpdatesDialog();
+    void checkUpdatesOnStartupIfEnabled();
+    void performLiveUpdateInstall(const QString& installerPath, const QStringList& args);
     void loadUserPreferences();
     void saveUserPreferences() const;
     void applyBrushUiToViewport();
@@ -79,6 +91,7 @@ private:
 
     Document m_document;
     AutosaveManager m_autosave;
+    UpdateManager m_updateManager;
     QString m_currentFilePath;
     UserPreferences m_preferences;
     BrushSettings m_brushSettings;
@@ -93,6 +106,17 @@ private:
     QWidget* m_viewportHost = nullptr;
     ViewportWindow* m_viewportWindow = nullptr;
     QWidget* m_viewportContainer = nullptr;
+    RadialBrushMenu* m_radialBrushMenu = nullptr;
+    QVBoxLayout* m_workspaceLayout = nullptr;
+    QTabWidget* m_workspacePages = nullptr;
+    QWidget* m_timelinePanel = nullptr;
+    QWidget* m_controlsPanel = nullptr;
+    QWidget* m_commandPanel = nullptr;
+    QToolButton* m_activeBrushButton = nullptr;
+    QSlider* m_quickRadius = nullptr;
+    QSlider* m_quickStrength = nullptr;
+    QLabel* m_quickRadiusValue = nullptr;
+    QLabel* m_quickStrengthValue = nullptr;
 
     QAction* m_undoAction = nullptr;
     QAction* m_redoAction = nullptr;

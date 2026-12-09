@@ -1,4 +1,7 @@
 #include "app/MainWindow.hpp"
+#include "app/BrushIcons.hpp"
+#include "app/RadialBrushMenu.hpp"
+#include "app/UpdateDialog.hpp"
 #include "core/CommandRegistry.hpp"
 #include "core/FiberGen.hpp"
 #include "core/MeshPicker.hpp"
@@ -14,14 +17,15 @@
 #include "viewport/ViewportWindow.hpp"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QCursor>
 #include <QDialog>
-#include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
@@ -40,12 +44,16 @@
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QResizeEvent>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSlider>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QInputDialog>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -65,24 +73,41 @@ constexpr int kRadiusMaxSlider = 150;  // 1.50
 constexpr int kStrengthMinSlider = 1;  // 0.01
 constexpr int kStrengthMaxSlider = 100;
 
+void styleHologramMenu(QMenu* menu) {
+    menu->setWindowFlags(menu->windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    menu->setAttribute(Qt::WA_TranslucentBackground);
+}
+
 }  // namespace
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent),
-      m_autosave(m_document, this) {
+      m_autosave(m_document, this),
+      m_updateManager(this) {
     loadUserPreferences();
     setupUi();
     setupMenusAndToolbar();
-    setupBrushDock();
-    setupInspectorDock();
-    setupTimelineDock();
+    setupBrushPage();
+    setupInspectorPages();
+    setupTimeline();
+    setupWorkspaceControls();
     applyBrushUiToViewport();
     applySceneLookToViewport();
     refreshInspectorUi();
     updateWindowTitleAndActions();
     updateStatusMetrics();
     m_autosave.start(30000);
+    QTimer::singleShot(0, this, [this]() {
+        positionFloatingPanels();
+        m_commandPanel->show();
+        m_workspacePages->show();
+        m_controlsPanel->show();
+        m_commandPanel->raise();
+        m_workspacePages->raise();
+        m_controlsPanel->raise();
+    });
     QTimer::singleShot(0, this, &MainWindow::checkCrashRecoveryOnStartup);
+    QTimer::singleShot(2000, this, &MainWindow::checkUpdatesOnStartupIfEnabled);
 }
 
 void MainWindow::loadUserPreferences() {
@@ -112,9 +137,15 @@ void MainWindow::saveUserPreferences() const {
 
 void MainWindow::setupUi() {
     resize(1280, 800);
-    setMinimumSize(800, 600);
+    setMinimumSize(760, 520);
 
-    m_viewportHost = new QWidget(this);
+    auto* workspace = new QWidget(this);
+    workspace->setObjectName(QStringLiteral("HologramWorkspace"));
+    m_workspaceLayout = new QVBoxLayout(workspace);
+    m_workspaceLayout->setContentsMargins(0, 0, 0, 0);
+    m_workspaceLayout->setSpacing(0);
+
+    m_viewportHost = new QWidget(workspace);
     m_viewportHost->setObjectName(QStringLiteral("ViewportHost"));
 
     auto* layout = new QVBoxLayout(m_viewportHost);
@@ -130,6 +161,8 @@ void MainWindow::setupUi() {
         updateWindowTitleAndActions();
         updateStatusMetrics();
     });
+    connect(m_viewportWindow, &ViewportWindow::radialMenuRequested, this,
+            [this](int key) { openRadialBrushMenu(key); });
     connect(m_viewportWindow,
             &ViewportWindow::penTelemetryChanged,
             this,
@@ -155,11 +188,19 @@ void MainWindow::setupUi() {
     layout->addWidget(m_viewportContainer);
 
     m_viewportWindow->setDocument(&m_document);
-    setCentralWidget(m_viewportHost);
+    m_workspacePages = new QTabWidget(this);
+    m_workspacePages->setObjectName(QStringLiteral("WorkspacePages"));
+    m_workspacePages->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    m_workspacePages->setAttribute(Qt::WA_TranslucentBackground);
+    m_workspacePages->setWindowOpacity(0.96);
+    m_workspacePages->resize(332, 620);
+    m_workspacePages->setUsesScrollButtons(true);
+    m_viewportHost->setMinimumSize(1, 1);
+    m_workspaceLayout->addWidget(m_viewportHost, 1);
+    setCentralWidget(workspace);
 
-    m_navHintLabel = new QLabel(
-        tr("LMB Sculpt  |  Ctrl+LMB Mask  |  Shift+LMB Smooth  |  RMB Orbit  |  MMB Pan  |  Wheel Zoom"),
-        this);
+    m_navHintLabel = new QLabel(tr("B / Space  Brush wheel"), this);
+    m_navHintLabel->setToolTip(tr("Left drag sculpts · Ctrl masks · Shift smooths · Right drag orbits · Middle drag pans · Wheel zooms (SculptForge navigation)"));
     m_navHintLabel->setContentsMargins(8, 0, 8, 0);
     statusBar()->addWidget(m_navHintLabel, 1);
 
@@ -174,6 +215,7 @@ void MainWindow::setupUi() {
 
 void MainWindow::setupMenusAndToolbar() {
     QMenu* fileMenu = menuBar()->addMenu(tr("&File"));
+    styleHologramMenu(fileMenu);
 
     QAction* newAction = fileMenu->addAction(tr("&New Sphere"));
     newAction->setShortcut(QKeySequence::New);
@@ -196,34 +238,36 @@ void MainWindow::setupMenusAndToolbar() {
     connect(saveAsAction, &QAction::triggered, this, &MainWindow::onSaveProjectAs);
 
     fileMenu->addSeparator();
+    auto* importMenu = fileMenu->addMenu(tr("&Import"));
+    auto* exportMenu = fileMenu->addMenu(tr("&Export"));
+    styleHologramMenu(importMenu);
+    styleHologramMenu(exportMenu);
 
-    QAction* importAction = fileMenu->addAction(tr("&Import OBJ / STL / PLY..."));
+    QAction* importAction = importMenu->addAction(tr("OBJ / STL / PLY..."));
     connect(importAction, &QAction::triggered, this, &MainWindow::onImportMesh);
 
-    QAction* importSubToolAction = fileMenu->addAction(tr("Import Mesh as Su&bTool..."));
+    QAction* importSubToolAction = importMenu->addAction(tr("Mesh as Su&bTool..."));
     connect(importSubToolAction, &QAction::triggered, this, &MainWindow::onImportSubTool);
 
-    QAction* exportObjAction = fileMenu->addAction(tr("Export &OBJ..."));
+    QAction* exportObjAction = exportMenu->addAction(tr("&OBJ..."));
     connect(exportObjAction, &QAction::triggered, this, &MainWindow::onExportObj);
 
-    QAction* exportStlAction = fileMenu->addAction(tr("Export &STL (Binary)..."));
+    QAction* exportStlAction = exportMenu->addAction(tr("&STL (Binary)..."));
     connect(exportStlAction, &QAction::triggered, this, &MainWindow::onExportStl);
 
-    QAction* exportPlyAction = fileMenu->addAction(tr("Export &PLY (Binary)..."));
+    QAction* exportPlyAction = exportMenu->addAction(tr("&PLY (Binary)..."));
     connect(exportPlyAction, &QAction::triggered, this, &MainWindow::onExportPly);
 
-    fileMenu->addSeparator();
-
-    QAction* importUsdaAction = fileMenu->addAction(tr("Import OpenUSD (.usda)..."));
+    QAction* importUsdaAction = importMenu->addAction(tr("OpenUSD (.usda)..."));
     connect(importUsdaAction, &QAction::triggered, this, &MainWindow::onImportUsda);
 
-    QAction* exportUsdaAction = fileMenu->addAction(tr("Export OpenUSD (.usda)..."));
+    QAction* exportUsdaAction = exportMenu->addAction(tr("OpenUSD (.usda)..."));
     connect(exportUsdaAction, &QAction::triggered, this, &MainWindow::onExportUsda);
 
-    QAction* importFbxAction = fileMenu->addAction(tr("Import FBX ASCII (.fbx)..."));
+    QAction* importFbxAction = importMenu->addAction(tr("FBX ASCII (.fbx)..."));
     connect(importFbxAction, &QAction::triggered, this, &MainWindow::onImportFbx);
 
-    QAction* exportFbxAction = fileMenu->addAction(tr("Export FBX ASCII (.fbx)..."));
+    QAction* exportFbxAction = exportMenu->addAction(tr("FBX ASCII (.fbx)..."));
     connect(exportFbxAction, &QAction::triggered, this, &MainWindow::onExportFbx);
 
     fileMenu->addSeparator();
@@ -243,6 +287,7 @@ void MainWindow::setupMenusAndToolbar() {
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
 
     QMenu* editMenu = menuBar()->addMenu(tr("&Edit"));
+    styleHologramMenu(editMenu);
     m_undoAction = editMenu->addAction(tr("&Undo"));
     m_undoAction->setShortcut(QKeySequence::Undo);
     m_undoAction->setShortcutContext(Qt::ApplicationShortcut);
@@ -254,6 +299,7 @@ void MainWindow::setupMenusAndToolbar() {
     connect(m_redoAction, &QAction::triggered, this, &MainWindow::performRedo);
 
     QMenu* viewMenu = menuBar()->addMenu(tr("&View"));
+    styleHologramMenu(viewMenu);
     QAction* frameAction = viewMenu->addAction(tr("&Frame Mesh"));
     m_frameAction = frameAction;
     m_frameAction->setShortcut(QKeySequence(Qt::Key_F));
@@ -265,6 +311,7 @@ void MainWindow::setupMenusAndToolbar() {
     });
 
     QAction* polyFrameAction = viewMenu->addAction(tr("&PolyFrame (Wireframe)"));
+    polyFrameAction->setIconText(tr("Wireframe"));
     polyFrameAction->setCheckable(true);
     polyFrameAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F));
     polyFrameAction->setShortcutContext(Qt::ApplicationShortcut);
@@ -275,7 +322,9 @@ void MainWindow::setupMenusAndToolbar() {
     });
 
     QMenu* toolsMenu = menuBar()->addMenu(tr("&Tools"));
+    styleHologramMenu(toolsMenu);
     QAction* searchAction = toolsMenu->addAction(tr("Command &Search..."));
+    searchAction->setIconText(tr("Find a tool"));
     searchAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_P));
     searchAction->setShortcutContext(Qt::ApplicationShortcut);
     connect(searchAction, &QAction::triggered, this, &MainWindow::openCommandSearch);
@@ -287,8 +336,14 @@ void MainWindow::setupMenusAndToolbar() {
 
     toolsMenu->addSeparator();
     QMenu* navMenu = toolsMenu->addMenu(tr("Navigation Preset"));
+    styleHologramMenu(navMenu);
+    auto* navPresets = new QActionGroup(navMenu);
+    navPresets->setExclusive(true);
     auto addNavPreset = [&](const QString& label, NavigationPreset preset) {
         QAction* act = navMenu->addAction(label);
+        act->setCheckable(true);
+        navPresets->addAction(act);
+        act->setChecked(m_preferences.navPreset == preset);
         connect(act, &QAction::triggered, this, [this, preset, label]() {
             m_preferences.navPreset = preset;
             if (m_viewportWindow) m_viewportWindow->setNavigationPreset(preset);
@@ -300,14 +355,72 @@ void MainWindow::setupMenusAndToolbar() {
     addNavPreset(tr("ZBrush Style"), NavigationPreset::ZBrush);
     addNavPreset(tr("Blender Style"), NavigationPreset::Blender);
 
-    auto* toolbar = addToolBar(tr("Workspace"));
-    toolbar->setMovable(false);
-    toolbar->setFloatable(false);
+    QMenu* helpMenu = menuBar()->addMenu(tr("&Help"));
+    styleHologramMenu(helpMenu);
+    QAction* checkUpdatesAction = helpMenu->addAction(tr("Check for &Updates..."));
+    connect(checkUpdatesAction, &QAction::triggered, this, &MainWindow::openCheckForUpdatesDialog);
+    helpMenu->addSeparator();
+    QAction* aboutAction = helpMenu->addAction(tr("&About SculptForge"));
+    connect(aboutAction, &QAction::triggered, this, [this]() {
+        QMessageBox::about(
+            this,
+            tr("About SculptForge"),
+            tr("<b>SculptForge %1</b><br>"
+               "Standalone Windows 3D Sculpting &amp; Digital Modeling Studio<br>"
+               "C++20 · Qt 6 · DirectX 12")
+                .arg(QCoreApplication::applicationVersion()));
+    });
+
+    m_commandPanel = new QWidget(this);
+    m_commandPanel->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    m_commandPanel->setAttribute(Qt::WA_TranslucentBackground);
+    m_commandPanel->setWindowOpacity(0.96);
+    auto* commandLayout = new QHBoxLayout(m_commandPanel);
+    commandLayout->setContentsMargins(0, 0, 0, 0);
+    auto* toolbar = new QToolBar(tr("Canvas commands"), m_commandPanel);
+    toolbar->setObjectName(QStringLiteral("CanvasCommands"));
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    commandLayout->addWidget(toolbar);
+    auto* brand = new QLabel(tr("SculptForge"), toolbar);
+    brand->setObjectName(QStringLiteral("WorkspaceBrand"));
+    toolbar->addWidget(brand);
+    toolbar->addSeparator();
     toolbar->addAction(m_undoAction);
     toolbar->addAction(m_redoAction);
-    toolbar->addSeparator();
     toolbar->addAction(m_frameAction);
     toolbar->addAction(polyFrameAction);
+    auto* spacer = new QWidget(toolbar);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    toolbar->addWidget(spacer);
+    toolbar->addAction(searchAction);
+    viewMenu->addSeparator();
+    auto* panelAction = viewMenu->addAction(tr("Tool Panel"));
+    panelAction->setCheckable(true);
+    panelAction->setChecked(true);
+    panelAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Backslash));
+    connect(panelAction, &QAction::toggled, m_workspacePages, &QWidget::setVisible);
+    toolbar->addAction(panelAction);
+    auto* timelineAction = viewMenu->addAction(tr("Timeline"));
+    timelineAction->setCheckable(true);
+    connect(timelineAction, &QAction::toggled, this, [this](bool visible) {
+        m_timelinePanel->setVisible(visible);
+        if (!visible && m_timelinePlaying) m_timelinePlayBtn->click();
+    });
+    toolbar->addAction(timelineAction);
+
+    auto* radialMenuAction = viewMenu->addAction(tr("Radial Brush Menu"));
+    radialMenuAction->setToolTip(tr("Open dynamic radial brush menu at cursor (Space or B)"));
+    connect(radialMenuAction, &QAction::triggered, this,
+            [this] { openRadialBrushMenu(); });
+
+    auto* spaceRadialShortcut = new QShortcut(QKeySequence(Qt::Key_Space), this);
+    spaceRadialShortcut->setContext(Qt::WindowShortcut);
+    connect(spaceRadialShortcut, &QShortcut::activated, this,
+            [this] { openRadialBrushMenu(Qt::Key_Space); });
+    auto* brushRadialShortcut = new QShortcut(QKeySequence(Qt::Key_B), this);
+    brushRadialShortcut->setContext(Qt::WindowShortcut);
+    connect(brushRadialShortcut, &QShortcut::activated, this,
+            [this] { openRadialBrushMenu(Qt::Key_B); });
 
     // Quick radius shortcuts: [ and ]
     auto* decRadius = new QShortcut(QKeySequence(Qt::Key_BracketLeft), this);
@@ -319,16 +432,10 @@ void MainWindow::setupMenusAndToolbar() {
     connect(incRadius, &QShortcut::activated, this, [this]() { adjustBrushRadius(0.04f); });
 }
 
-void MainWindow::setupBrushDock() {
-    auto* dock = new QDockWidget(tr("Brush"), this);
-    dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
-    dock->setFeatures(QDockWidget::DockWidgetMovable);
-
-    auto* scrollArea = new QScrollArea(dock);
+void MainWindow::setupBrushPage() {
+    auto* scrollArea = new QScrollArea(m_workspacePages);
     scrollArea->setWidgetResizable(true);
     scrollArea->setFrameShape(QFrame::NoFrame);
-    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scrollArea->setFixedWidth(238);
 
     auto* panel = new QWidget(scrollArea);
     panel->setObjectName(QStringLiteral("BrushPanel"));
@@ -353,7 +460,13 @@ void MainWindow::setupBrushDock() {
     auto addBrushButton = [&](const QString& label, BrushKind kind, const QKeySequence& shortcut) {
         auto* btn = new QPushButton(label, panel);
         btn->setCheckable(true);
-        btn->setShortcut(shortcut);
+        btn->setIcon(createBrushIcon(kind, 18));
+        btn->setIconSize(QSize(18, 18));
+        btn->setToolTip(tr("%1 (%2)").arg(label, shortcut.toString(QKeySequence::NativeText)));
+        auto* selectAction = new QAction(label, this);
+        selectAction->setShortcut(shortcut);
+        addAction(selectAction);
+        connect(selectAction, &QAction::triggered, btn, &QPushButton::click);
         m_brushGroup->addButton(btn, static_cast<int>(kind));
         brushGrid->addWidget(btn, brushCell / 2, brushCell % 2);
         ++brushCell;
@@ -673,23 +786,16 @@ void MainWindow::setupBrushDock() {
 
     root->addStretch(1);
     scrollArea->setWidget(panel);
-    dock->setWidget(scrollArea);
-    addDockWidget(Qt::LeftDockWidgetArea, dock);
+    m_workspacePages->addTab(scrollArea, tr("Sculpt"));
 }
 
-void MainWindow::setupInspectorDock() {
-    auto* dock = new QDockWidget(tr("Inspector"), this);
-    dock->setAllowedAreas(Qt::RightDockWidgetArea | Qt::LeftDockWidgetArea);
-    dock->setFeatures(QDockWidget::DockWidgetMovable);
-
-    auto* tabs = new QTabWidget(dock);
-    tabs->setFixedWidth(264);
+void MainWindow::setupInspectorPages() {
+    auto* tabs = m_workspacePages;
 
     // Tab 1: Scene (SubTools, Transform, Geometry, Layers)
     auto* sceneScroll = new QScrollArea(tabs);
     sceneScroll->setWidgetResizable(true);
     sceneScroll->setFrameShape(QFrame::NoFrame);
-    sceneScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
     auto* panel = new QWidget(sceneScroll);
     panel->setObjectName(QStringLiteral("InspectorPanel"));
@@ -1043,7 +1149,6 @@ void MainWindow::setupInspectorDock() {
     auto* lookScroll = new QScrollArea(tabs);
     lookScroll->setWidgetResizable(true);
     lookScroll->setFrameShape(QFrame::NoFrame);
-    lookScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
     auto* lookPanel = new QWidget(lookScroll);
     lookPanel->setObjectName(QStringLiteral("InspectorPanel"));
@@ -1216,7 +1321,6 @@ void MainWindow::setupInspectorDock() {
     auto* createScroll = new QScrollArea(tabs);
     createScroll->setWidgetResizable(true);
     createScroll->setFrameShape(QFrame::NoFrame);
-    createScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
     auto* createPanel = new QWidget(createScroll);
     createPanel->setObjectName(QStringLiteral("InspectorPanel"));
@@ -1352,17 +1456,15 @@ void MainWindow::setupInspectorDock() {
     createScroll->setWidget(createPanel);
     tabs->addTab(createScroll, tr("Create"));
 
-    dock->setWidget(tabs);
-    addDockWidget(Qt::RightDockWidgetArea, dock);
 }
 
-void MainWindow::setupTimelineDock() {
-    auto* dock = new QDockWidget(tr("Timeline"), this);
-    dock->setAllowedAreas(Qt::BottomDockWidgetArea);
-    dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
-
-    auto* bar = new QWidget(dock);
-    bar->setObjectName(QStringLiteral("InspectorPanel"));
+void MainWindow::setupTimeline() {
+    auto* bar = new QWidget(this);
+    bar->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    bar->setAttribute(Qt::WA_TranslucentBackground);
+    bar->setWindowOpacity(0.96);
+    m_timelinePanel = bar;
+    bar->setObjectName(QStringLiteral("ControlSurface"));
     auto* row = new QHBoxLayout(bar);
     row->setContentsMargins(12, 6, 12, 6);
     row->setSpacing(8);
@@ -1422,8 +1524,76 @@ void MainWindow::setupTimelineDock() {
         else m_timelineTimer.stop();
     });
 
-    dock->setWidget(bar);
-    addDockWidget(Qt::BottomDockWidgetArea, dock);
+    bar->adjustSize();
+    bar->hide();
+}
+
+void MainWindow::setupWorkspaceControls() {
+    auto* controls = new QWidget(centralWidget());
+    controls->setObjectName(QStringLiteral("ControlSurface"));
+    auto* row = new QHBoxLayout(controls);
+    row->setContentsMargins(10, 6, 10, 6);
+    row->setSpacing(10);
+
+    m_activeBrushButton = new QToolButton(controls);
+    m_activeBrushButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_activeBrushButton->setMinimumWidth(105);
+    m_activeBrushButton->setToolTip(tr("Choose a brush (B or Space)"));
+    connect(m_activeBrushButton, &QToolButton::clicked, this, [this] { openRadialBrushMenu(); });
+    row->addWidget(m_activeBrushButton);
+
+    auto addQuickSlider = [&](const QString& name, QSlider* source, QSlider*& slider, QLabel*& value) {
+        slider = new QSlider(Qt::Horizontal, controls);
+        slider->setRange(source->minimum(), source->maximum());
+        slider->setAccessibleName(name);
+        auto* label = new QLabel(name, controls);
+        label->setBuddy(slider);
+        value = new QLabel(controls);
+        value->setObjectName(QStringLiteral("ValueReadout"));
+        value->setMinimumWidth(34);
+        row->addWidget(label);
+        row->addWidget(slider, 1);
+        row->addWidget(value);
+        connect(slider, &QSlider::valueChanged, source, &QSlider::setValue);
+    };
+    addQuickSlider(tr("Size"), m_radiusSlider, m_quickRadius, m_quickRadiusValue);
+    addQuickSlider(tr("Strength"), m_strengthSlider, m_quickStrength, m_quickStrengthValue);
+
+    auto* mirror = new QToolButton(controls);
+    mirror->setText(tr("Mirror X"));
+    mirror->setCheckable(true);
+    mirror->setChecked(m_mirrorXCheck->isChecked());
+    connect(mirror, &QToolButton::toggled, m_mirrorXCheck, &QCheckBox::setChecked);
+    connect(m_mirrorXCheck, &QCheckBox::toggled, mirror, &QToolButton::setChecked);
+    row->addWidget(mirror);
+    m_controlsPanel = controls;
+    controls->setParent(this, Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    controls->setAttribute(Qt::WA_TranslucentBackground);
+    controls->setWindowOpacity(0.96);
+    controls->resize(760, 64);
+    positionFloatingPanels();
+}
+
+void MainWindow::positionFloatingPanels() {
+    const QRect area = centralWidget()->geometry();
+    const QPoint origin = centralWidget()->mapToGlobal(QPoint(0, 0));
+    m_commandPanel->adjustSize();
+    m_commandPanel->move(origin + QPoint(18, 14));
+    m_controlsPanel->move(origin + QPoint((area.width() - m_controlsPanel->width()) / 2,
+                                          area.height() - m_controlsPanel->height() - 18));
+    m_workspacePages->move(origin + QPoint(area.width() - m_workspacePages->width() - 18, 88));
+    m_workspacePages->resize(332, std::max(280, area.height() - 180));
+    if (m_timelinePanel) {
+        m_timelinePanel->adjustSize();
+        m_timelinePanel->move(origin + QPoint(180, area.height() - m_timelinePanel->height() - 24));
+    }
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    if (m_commandPanel && m_controlsPanel && m_workspacePages) {
+        positionFloatingPanels();
+    }
 }
 
 void MainWindow::openCommandConsole() {
@@ -1652,6 +1822,21 @@ void MainWindow::applyTransformUiToActiveSubTool() {
 }
 
 void MainWindow::applyBrushUiToViewport() {
+    if (m_activeBrushButton) {
+        const auto& brush = brushVisualInfo(m_brushSettings.kind);
+        const QString name = QString::fromLatin1(brush.name);
+        if (m_activeBrushButton->text() != name) {
+            m_activeBrushButton->setText(name);
+            m_activeBrushButton->setAccessibleName(tr("Choose brush. Current brush: %1").arg(name));
+            m_activeBrushButton->setIcon(createBrushIcon(brush.kind));
+        }
+        const QSignalBlocker radiusBlocker(m_quickRadius);
+        const QSignalBlocker strengthBlocker(m_quickStrength);
+        m_quickRadius->setValue(m_radiusSlider->value());
+        m_quickStrength->setValue(m_strengthSlider->value());
+        m_quickRadiusValue->setText(QString::number(m_brushSettings.radius, 'f', 2));
+        m_quickStrengthValue->setText(QString::number(m_brushSettings.strength, 'f', 2));
+    }
     if (m_radiusValueLabel) {
         m_radiusValueLabel->setText(QString::number(m_brushSettings.radius, 'f', 2));
     }
@@ -1679,6 +1864,67 @@ void MainWindow::adjustBrushRadius(float delta) {
         kRadiusMinSlider,
         kRadiusMaxSlider);
     m_radiusSlider->setValue(nextVal);
+}
+
+void MainWindow::openRadialBrushMenu(int holdKey) {
+    if (!m_radialBrushMenu) {
+        m_radialBrushMenu = new RadialBrushMenu(this);
+        connect(m_radialBrushMenu, &RadialBrushMenu::brushSelected, this, [this](BrushKind kind) {
+            m_brushSettings.kind = kind;
+            if (m_brushGroup) {
+                if (auto* btn = m_brushGroup->button(static_cast<int>(kind))) {
+                    btn->setChecked(true);
+                }
+            }
+            applyBrushUiToViewport();
+        });
+        connect(m_radialBrushMenu, &RadialBrushMenu::radiusChanged, this, [this](float radius) {
+            if (m_radiusSlider) {
+                const int sliderVal = std::clamp(static_cast<int>(std::lround(radius * 100.0f)),
+                                                 kRadiusMinSlider,
+                                                 kRadiusMaxSlider);
+                m_radiusSlider->setValue(sliderVal);
+            } else {
+                m_brushSettings.radius = radius;
+                applyBrushUiToViewport();
+            }
+        });
+        connect(m_radialBrushMenu, &RadialBrushMenu::strengthChanged, this, [this](float strength) {
+            if (m_strengthSlider) {
+                const int sliderVal = std::clamp(static_cast<int>(std::lround(strength * 100.0f)),
+                                                 kStrengthMinSlider,
+                                                 kStrengthMaxSlider);
+                m_strengthSlider->setValue(sliderVal);
+            } else {
+                m_brushSettings.strength = strength;
+                applyBrushUiToViewport();
+            }
+        });
+        connect(m_radialBrushMenu, &RadialBrushMenu::mirrorXChanged, this, [this](bool enabled) {
+            if (m_mirrorXCheck) {
+                m_mirrorXCheck->setChecked(enabled);
+            } else {
+                m_brushSettings.mirrorX = enabled;
+                applyBrushUiToViewport();
+            }
+        });
+        connect(m_radialBrushMenu, &RadialBrushMenu::invertChanged, this, [this](bool enabled) {
+            if (m_invertCheck) {
+                m_invertCheck->setChecked(enabled);
+            } else {
+                m_brushSettings.invertStroke = enabled;
+                applyBrushUiToViewport();
+            }
+        });
+    }
+
+    if (m_radialBrushMenu->isVisible()) {
+        if (holdKey != 0) {
+            m_radialBrushMenu->beginHoldSelection(holdKey);
+        }
+        return;
+    }
+    m_radialBrushMenu->openAt(QCursor::pos(), m_brushSettings, holdKey);
 }
 
 void MainWindow::performUndo() {
@@ -2264,6 +2510,75 @@ void MainWindow::onRendererInitFailed(const QString& errorMessage) {
            "Details: %1\n\n"
            "Ensure a DirectX 12 compatible graphics driver is installed and try restarting.")
             .arg(errorMessage));
+}
+
+void MainWindow::openCheckForUpdatesDialog() {
+    UpdateDialog dlg(&m_updateManager,
+                     QCoreApplication::applicationVersion(),
+                     m_preferences.updateFeedUrl,
+                     m_preferences.autoCheckUpdates,
+                     this);
+
+    connect(&dlg, &UpdateDialog::feedSettingsChanged, this, [this](const QString& url, bool autoCheck) {
+        m_preferences.updateFeedUrl = url;
+        m_preferences.autoCheckUpdates = autoCheck;
+        saveUserPreferences();
+    });
+
+    connect(&dlg,
+            &UpdateDialog::readyToLaunchInstaller,
+            this,
+            [this, &dlg](const QString& installerPath, const QStringList& args) {
+                dlg.accept();
+                performLiveUpdateInstall(installerPath, args);
+            });
+
+    dlg.startCheckNow();
+    dlg.exec();
+}
+
+void MainWindow::checkUpdatesOnStartupIfEnabled() {
+    if (!m_preferences.autoCheckUpdates) {
+        return;
+    }
+    const QString feed = m_preferences.updateFeedUrl.isEmpty()
+                             ? UpdateManager::defaultManifestUrl()
+                             : m_preferences.updateFeedUrl;
+
+    auto* startupChecker = new UpdateManager(this);
+    connect(startupChecker, &UpdateManager::checkCompleted, this, [this, startupChecker](const UpdateInfo& info) {
+        startupChecker->deleteLater();
+        if (info.updateAvailable) {
+            statusBar()->showMessage(
+                tr("SculptForge %1 is available (Help → Check for Updates...)").arg(info.version), 12000);
+        }
+    });
+    connect(startupChecker, &UpdateManager::checkFailed, this, [startupChecker](const QString&) {
+        startupChecker->deleteLater();
+    });
+    startupChecker->checkForUpdates(feed, QCoreApplication::applicationVersion());
+}
+
+void MainWindow::performLiveUpdateInstall(const QString& installerPath, const QStringList& args) {
+    if (!confirmDiscardChanges()) {
+        return;
+    }
+
+    saveUserPreferences();
+    m_autosave.stop();
+    m_autosave.clearRecoverySnapshot();
+
+    QString err;
+    if (!UpdateManager::launchInstallerAndPrepareExit(installerPath, args, err)) {
+        QMessageBox::critical(this, tr("Live Update Failed"), err);
+        return;
+    }
+
+    if (m_viewportWindow) {
+        m_viewportWindow->shutdownRenderer();
+        m_viewportWindow->close();
+    }
+    QCoreApplication::quit();
 }
 
 }  // namespace sculptforge

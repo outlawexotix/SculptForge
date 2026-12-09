@@ -3,6 +3,7 @@
 #include "core/Brush.hpp"
 
 #include <QSettings>
+#include <QString>
 
 namespace sculptforge {
 
@@ -22,6 +23,8 @@ struct UserPreferences {
     float lazySmoothing = 0.65f;
     EraserMode eraserMode = EraserMode::InvertBrush;
     bool mirrorX = true;
+    QString updateFeedUrl;
+    bool autoCheckUpdates = false;
 
     static UserPreferences load() {
         QSettings s;
@@ -35,6 +38,8 @@ struct UserPreferences {
         p.lazySmoothing = s.value(QStringLiteral("stylus/lazySmoothing"), 0.65f).toFloat();
         p.eraserMode = static_cast<EraserMode>(s.value(QStringLiteral("stylus/eraserMode"), 0).toInt());
         p.mirrorX = s.value(QStringLiteral("brush/mirrorX"), true).toBool();
+        p.updateFeedUrl = s.value(QStringLiteral("updates/feedUrl"), QString()).toString();
+        p.autoCheckUpdates = s.value(QStringLiteral("updates/autoCheck"), false).toBool();
         return p;
     }
 
@@ -49,6 +54,8 @@ struct UserPreferences {
         s.setValue(QStringLiteral("stylus/lazySmoothing"), lazySmoothing);
         s.setValue(QStringLiteral("stylus/eraserMode"), static_cast<int>(eraserMode));
         s.setValue(QStringLiteral("brush/mirrorX"), mirrorX);
+        s.setValue(QStringLiteral("updates/feedUrl"), updateFeedUrl);
+        s.setValue(QStringLiteral("updates/autoCheck"), autoCheckUpdates);
     }
 };
 

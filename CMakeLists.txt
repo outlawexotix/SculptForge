@@ -6,6 +6,16 @@ project(SculptForge
     LANGUAGES CXX
 )
 
+if(WIN32)
+    enable_language(RC)
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/SculptForge.rc.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/SculptForge.rc"
+        @ONLY
+    )
+    set(SCULPTFORGE_WINDOWS_ICON_RESOURCE "${CMAKE_CURRENT_BINARY_DIR}/SculptForge.rc")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -14,6 +24,7 @@ include(CTest)
 
 add_library(SculptForgeCore STATIC
     src/core/Vec3.hpp
+    src/core/Version.hpp
     src/core/Transform.hpp
     src/core/SceneSettings.hpp
     src/core/Mesh.hpp
@@ -218,9 +229,16 @@ if(BUILD_TESTING)
         target_compile_options(parity_v5_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
     endif()
     add_test(NAME parity_v5_tests COMMAND parity_v5_tests)
+
+    add_executable(update_tests tests/update_tests.cpp)
+    target_link_libraries(update_tests PRIVATE SculptForgeCore)
+    if(MSVC)
+        target_compile_options(update_tests PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
+    add_test(NAME update_tests COMMAND update_tests)
 endif()
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
 
 # Build-time HLSL shader compilation (prefer DXC SM 6.0, fallback to FXC SM 5.1)
@@ -288,11 +306,20 @@ sculptforge_compile_shader(PSLine ps g_linePs "${SCULPTFORGE_SHADER_GEN_DIR}/lin
 
 qt_add_executable(SculptForge
     WIN32
+    ${SCULPTFORGE_WINDOWS_ICON_RESOURCE}
     src/main.cpp
     src/app/StudioTheme.hpp
     src/app/UserPreferences.hpp
+    src/app/BrushIcons.hpp
+    src/app/BrushIcons.cpp
+    src/app/RadialBrushMenu.hpp
+    src/app/RadialBrushMenu.cpp
     src/app/AutosaveManager.hpp
     src/app/AutosaveManager.cpp
+    src/app/UpdateManager.hpp
+    src/app/UpdateManager.cpp
+    src/app/UpdateDialog.hpp
+    src/app/UpdateDialog.cpp
     src/app/MainWindow.hpp
     src/app/MainWindow.cpp
     src/viewport/Camera.hpp
@@ -307,6 +334,11 @@ qt_add_executable(SculptForge
     ${SCULPTFORGE_SHADER_HEADERS}
 )
 
+qt_add_resources(SculptForge "sculptforge_app_icon"
+    PREFIX "/icons"
+    FILES resources/sculptforge_icon.png
+)
+
 target_include_directories(SculptForge
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -318,6 +350,7 @@ target_link_libraries(SculptForge
         SculptForgeCore
         SculptForgeIO
         Qt6::Widgets
+        Qt6::Network
         d3d12
         dxgi
 )
@@ -363,5 +396,28 @@ if(WIN32)
             DEPENDS SculptForge
             COMMENT "Staging portable Windows release folder in out/package/SculptForge"
         )
+
+        find_program(ISCC_EXECUTABLE
+            NAMES ISCC iscc
+            HINTS
+                "$ENV{LOCALAPPDATA}/Programs/InnoSetup7"
+                "$ENV{LOCALAPPDATA}/Programs/Inno Setup 6"
+                "$ENV{LOCALAPPDATA}/OutlawForgeBuildTools/InnoSetup6"
+                "C:/Program Files (x86)/Inno Setup 6"
+                "C:/Program Files/Inno Setup 6"
+        )
+        if(ISCC_EXECUTABLE)
+            add_custom_target(installer_windows
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DISCC_EXECUTABLE=${ISCC_EXECUTABLE}"
+                    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+                    "-DSTAGE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/out/package/SculptForge"
+                    "-DOUTPUT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/out/installer"
+                    "-DAPP_VERSION=${PROJECT_VERSION}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildInstallerWindows.cmake"
+                DEPENDS package_windows
+                COMMENT "Building Windows x64 installer and update manifest in out/installer"
+            )
+        endif()
     endif()
 endif()

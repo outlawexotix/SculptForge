@@ -5,7 +5,7 @@ SculptForge is an original, standalone Windows desktop 3D sculpting and digital 
 ## Features (Phase 1 – Phase 5)
 
 - **Multi-SubTool Scene & Transforms:** Add, duplicate, delete, toggle visibility, and numerically transform multiple subtools in one scene.
-- **Brush Families & Alphas:** `Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, `Paint` (polypaint), and `Morph` (`M`) with radial/square/noise/custom-image alpha projection, Mirror-X symmetry, invert stroke, live 3D surface-projected **Brush Cursor Ring** (primary + Mirror-X), and `Shift+F` **PolyFrame** wireframe overlay.
+- **Brush Families & Alphas:** `Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, `Paint` (polypaint), and `Morph` (`M`) with unique procedural vector icons, a dynamic cursor-centered **Radial Brush Menu** (`Space` / `B`) with inline Size & Strength sliders, radial/square/noise/custom-image alpha projection, Mirror-X symmetry, invert stroke, live 3D surface-projected **Brush Cursor Ring** (primary + Mirror-X), and `Shift+F` **PolyFrame** wireframe overlay.
 - **Stylus & Pen Tools:** Separate **Pressure → Strength** and **Pressure → Radius** mapping, **Pen Curve (Gamma)** slider, **Tilt → Alpha angle** rotation, **Eraser end** detection (`Invert Brush` or `Smooth`), stylus barrel-button navigation, **LazyMouse** stroke stabilizer (`L`), and live pen pressure/tilt telemetry in the status bar.
 - **Masking & Polypaint:** Per-vertex masking (`Ctrl`-drag quick mask, `Clear`/`Invert`/`Blur`) and RGB vertex color painting rendered in DirectX 12.
 - **Topology & Production:** Watertight Loop **Subdivision Levels** with coarse-to-fine detail propagation, Surface Nets **Voxel Remeshing**, curvature-weighted **Decimation**, non-destructive **Sculpt Layers**, automatic **Box-Atlas UV Unwrapping**, and **Polypaint → PNG Texture Baking** with edge dilation.
@@ -30,13 +30,21 @@ cmake --build --preset release
 ctest --preset debug
 ```
 
-## Portable Windows Package
+## Portable Windows Package & Windows Installer
 
 ```powershell
 cmake --build --preset release --target package_windows
+cmake --build --preset release --target installer_windows
 ```
 
-This stages a standalone portable folder at `out/package/SculptForge/` containing `SculptForge.exe`, dynamically linked Qt 6 libraries/plugins, Qt LGPLv3 notices, and the official Microsoft Visual C++ Redistributable x64 installer under `prerequisites/`.
+- `package_windows` stages a standalone portable folder at `out/package/SculptForge/` containing `SculptForge.exe`, dynamically linked Qt 6 libraries/plugins, Qt LGPLv3 notices, and the official Microsoft Visual C++ Redistributable x64 installer under `prerequisites/`.
+- `installer_windows` compiles a compressed Windows x64 setup executable at `out/installer/SculptForge-Setup-<version>-x64.exe` (via Inno Setup 6/7) with Start Menu/Desktop shortcuts, `.sforge` file association, Add/Remove Programs uninstaller, and generates `out/installer/update-manifest.json` with its SHA-256 checksum for **Help → Check for Updates...** live updates.
+
+## Sculpting workspace
+
+The canvas takes the remaining space as the window resizes. Drag the divider to change the width of the tool panel or toggle it from **View → Tool Panel**. The panel groups tools into **Sculpt**, **Scene**, **Look**, and **Create**, and each page scrolls when its controls need more room. **Timeline** opens the animation controls from the command bar.
+
+The strip under the canvas shows the active brush, live size and strength, and Mirror X. Click the brush name to open the radial menu. The menu uses translucent surfaces and perspective rings that follow the pointer while the brush targets stay fixed. Undo and redo are disabled when there is no matching history.
 
 ## Controls & Shortcuts
 
@@ -46,7 +54,9 @@ This stages a standalone portable folder at `out/package/SculptForge/` containin
 - **Right-drag / Alt + Left-drag / Left-drag on empty canvas:** Orbit camera
 - **Middle-drag / Shift + Right-drag:** Pan camera
 - **Mouse wheel / Alt + Right-drag:** Zoom camera
-- **`1`–`0`:** Switch brush (`Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, `Paint`)
+- **Hold `Space` / `B` and flick, then release:** Select from the Dynamic Radial Brush Menu; click or use arrow keys + Enter to select without flicking.
+- **`Esc`:** Close the radial brush menu
+- **`1`–`0` / `M`:** Switch brush (`Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, `Paint`, `Morph`)
 - **`[` / `]`:** Decrease / increase brush radius
 - **`X` / `L`:** Toggle Mirror X symmetry / LazyMouse stabilizer
 - **`F` / `Shift+F`:** Frame scene / Toggle PolyFrame (wireframe overlay)

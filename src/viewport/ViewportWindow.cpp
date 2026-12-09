@@ -2,6 +2,7 @@
 
 #include <QEvent>
 #include <QExposeEvent>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointingDevice>
 #include <QResizeEvent>
@@ -479,6 +480,17 @@ void ViewportWindow::tabletEvent(QTabletEvent* event) {
             QWindow::tabletEvent(event);
             break;
     }
+}
+
+void ViewportWindow::keyPressEvent(QKeyEvent* event) {
+    if (!event->isAutoRepeat() &&
+        event->modifiers() == Qt::NoModifier &&
+        (event->key() == Qt::Key_Space || event->key() == Qt::Key_B)) {
+        emit radialMenuRequested(event->key());
+        event->accept();
+        return;
+    }
+    QWindow::keyPressEvent(event);
 }
 
 }  // namespace sculptforge
