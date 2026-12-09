@@ -107,6 +107,13 @@ void ViewportWindow::setSceneLook(const MaterialSettings& material, const Lighti
     requestUpdate();
 }
 
+void ViewportWindow::setWireframeOverlay(bool enabled) {
+    if (m_renderer) {
+        m_renderer->setWireframeOverlay(enabled);
+    }
+    requestUpdate();
+}
+
 bool ViewportWindow::renderStillImage(std::uint32_t width,
                                       std::uint32_t height,
                                       std::vector<std::uint8_t>& outRgba,
@@ -358,6 +365,45 @@ void ViewportWindow::mousePressEvent(QMouseEvent* event) {
     event->accept();
 }
 
+void ViewportWindow::updateHoverCursor(const QPointF& pos) {
+    if (!m_renderer || !m_document || m_document->subTools().empty()) {
+        return;
+    }
+    const SubTool& active = m_document->activeSubTool();
+    if (!active.visible || active.mesh.empty()) {
+        m_renderer->setBrushCursor(BrushCursorOverlay{});
+        return;
+    }
+
+    const Ray worldRay = m_camera.screenRay(static_cast<float>(pos.x()), static_cast<float>(pos.y()));
+    const Mat4 invModel = active.transform.toInverseMatrix();
+    const Vec3 localOrigin = transformPoint(invModel, worldRay.origin);
+    const Vec3 localDir = normalizedOrZero(transformVector(invModel, worldRay.direction));
+    const auto hit = m_picker.pick(active.mesh, localOrigin, localDir);
+
+    BrushCursorOverlay overlay;
+    if (hit.has_value()) {
+        const Mat4 model = active.transform.toMatrix();
+        const float avgScale = (std::abs(active.transform.scale.x) +
+                                std::abs(active.transform.scale.y) +
+                                std::abs(active.transform.scale.z)) /
+                               3.0f;
+        overlay.visible = true;
+        overlay.position = transformPoint(model, hit->position);
+        overlay.normal = normalizedOrZero(transformVector(model, hit->normal));
+        overlay.radius = m_brushSettings.radius * std::max(0.05f, avgScale);
+        if (m_brushSettings.mirrorX && std::abs(hit->position.x) > 1e-4f) {
+            overlay.mirrorVisible = true;
+            overlay.mirrorPosition =
+                transformPoint(model, Vec3{-hit->position.x, hit->position.y, hit->position.z});
+            overlay.mirrorNormal = normalizedOrZero(
+                transformVector(model, Vec3{-hit->normal.x, hit->normal.y, hit->normal.z}));
+        }
+    }
+    m_renderer->setBrushCursor(overlay);
+    requestUpdate();
+}
+
 void ViewportWindow::mouseMoveEvent(QMouseEvent* event) {
     if (m_tabletActive) {
         event->accept();
@@ -365,6 +411,9 @@ void ViewportWindow::mouseMoveEvent(QMouseEvent* event) {
     }
     if (m_mode != InteractionMode::None) {
         movePointer(event->position(), PointerKinematics{});
+    }
+    if (m_mode == InteractionMode::None || m_mode == InteractionMode::Sculpt) {
+        updateHoverCursor(event->position());
     }
     event->accept();
 }
@@ -405,6 +454,7 @@ void ViewportWindow::tabletEvent(QTabletEvent* event) {
             }
             emit penTelemetryChanged(kin.pressure, kin.tiltXDegrees, kin.tiltYDegrees, kin.isEraser, true);
             beginPointer(event->position(), btns, event->modifiers(), kin);
+            updateHoverCursor(event->position());
             event->accept();
             break;
         }
@@ -413,6 +463,9 @@ void ViewportWindow::tabletEvent(QTabletEvent* event) {
                 kin.pressure, kin.tiltXDegrees, kin.tiltYDegrees, kin.isEraser, m_tabletActive);
             if (m_tabletActive && m_mode != InteractionMode::None) {
                 movePointer(event->position(), kin);
+            }
+            if (m_mode == InteractionMode::None || m_mode == InteractionMode::Sculpt) {
+                updateHoverCursor(event->position());
             }
             event->accept();
             break;

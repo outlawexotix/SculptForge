@@ -5,7 +5,7 @@ SculptForge is an original, standalone Windows desktop 3D sculpting and digital 
 ## Features (Phase 1 – Phase 5)
 
 - **Multi-SubTool Scene & Transforms:** Add, duplicate, delete, toggle visibility, and numerically transform multiple subtools in one scene.
-- **Brush Families & Alphas:** `Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, and `Paint` (polypaint) with radial/square/noise/custom-image alpha projection, Mirror-X symmetry, and invert stroke.
+- **Brush Families & Alphas:** `Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, `Paint` (polypaint), and `Morph` (`M`) with radial/square/noise/custom-image alpha projection, Mirror-X symmetry, invert stroke, live 3D surface-projected **Brush Cursor Ring** (primary + Mirror-X), and `Shift+F` **PolyFrame** wireframe overlay.
 - **Stylus & Pen Tools:** Separate **Pressure → Strength** and **Pressure → Radius** mapping, **Pen Curve (Gamma)** slider, **Tilt → Alpha angle** rotation, **Eraser end** detection (`Invert Brush` or `Smooth`), stylus barrel-button navigation, **LazyMouse** stroke stabilizer (`L`), and live pen pressure/tilt telemetry in the status bar.
 - **Masking & Polypaint:** Per-vertex masking (`Ctrl`-drag quick mask, `Clear`/`Invert`/`Blur`) and RGB vertex color painting rendered in DirectX 12.
 - **Topology & Production:** Watertight Loop **Subdivision Levels** with coarse-to-fine detail propagation, Surface Nets **Voxel Remeshing**, curvature-weighted **Decimation**, non-destructive **Sculpt Layers**, automatic **Box-Atlas UV Unwrapping**, and **Polypaint → PNG Texture Baking** with edge dilation.
@@ -49,7 +49,7 @@ This stages a standalone portable folder at `out/package/SculptForge/` containin
 - **`1`–`0`:** Switch brush (`Draw`, `Clay`, `Inflate`, `Smooth`, `Crease`, `Pinch`, `Flatten`, `Move`, `Mask`, `Paint`)
 - **`[` / `]`:** Decrease / increase brush radius
 - **`X` / `L`:** Toggle Mirror X symmetry / LazyMouse stabilizer
-- **`F`:** Frame scene
+- **`F` / `Shift+F`:** Frame scene / Toggle PolyFrame (wireframe overlay)
 - **`Ctrl+R`:** Render still image (HD / Full HD / QHD / 4K PNG/JPG)
 - **`Ctrl+K` / `Ctrl+P`:** Open Command Console / Command Search Palette
 - **`Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`):** Undo / Redo

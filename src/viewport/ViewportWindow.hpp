@@ -28,6 +28,7 @@ public:
     void syncDocument();
     void frameMesh();
     void setSceneLook(const MaterialSettings& material, const LightingSettings& lighting);
+    void setWireframeOverlay(bool enabled);
     bool renderStillImage(std::uint32_t width,
                           std::uint32_t height,
                           std::vector<std::uint8_t>& outRgba,
@@ -73,6 +74,7 @@ private:
                       Qt::KeyboardModifiers mods,
                       const PointerKinematics& kinematics);
     void movePointer(const QPointF& pos, const PointerKinematics& kinematics);
+    void updateHoverCursor(const QPointF& pos);
     void endPointer();
 
     std::unique_ptr<IRenderer> m_renderer;

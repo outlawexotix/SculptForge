@@ -6,6 +6,7 @@
 #include "mesh_vs.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <unordered_set>
@@ -76,7 +77,8 @@ bool D3D12Renderer::initialize(void* nativeWindowHandle,
         !createRenderTargetsAndDepth(m_width, m_height, errorOut) ||
         !createPipelines(errorOut) ||
         !createConstantBuffers(errorOut) ||
-        !createGridBuffers(errorOut)) {
+        !createGridBuffers(errorOut) ||
+        !createCursorBuffer(errorOut)) {
         shutdown();
         return false;
     }
@@ -330,6 +332,17 @@ bool D3D12Renderer::createPipelines(std::string& errorOut) {
         return false;
     }
 
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC wirePsoDesc = meshPsoDesc;
+    wirePsoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME;
+    wirePsoDesc.RasterizerState.DepthBias = -60;
+    wirePsoDesc.RasterizerState.SlopeScaledDepthBias = -1.0f;
+    wirePsoDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    hr = m_device->CreateGraphicsPipelineState(&wirePsoDesc, IID_PPV_ARGS(&m_wireframePso));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create wireframe pipeline state", hr);
+        return false;
+    }
+
     const D3D12_INPUT_ELEMENT_DESC lineLayout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
@@ -345,6 +358,14 @@ bool D3D12Renderer::createPipelines(std::string& errorOut) {
     hr = m_device->CreateGraphicsPipelineState(&linePsoDesc, IID_PPV_ARGS(&m_linePso));
     if (FAILED(hr)) {
         errorOut = formatHr("Failed to create line pipeline state", hr);
+        return false;
+    }
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC overlayLineDesc = linePsoDesc;
+    overlayLineDesc.DepthStencilState.DepthEnable = FALSE;
+    hr = m_device->CreateGraphicsPipelineState(&overlayLineDesc, IID_PPV_ARGS(&m_overlayLinePso));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create overlay line pipeline state", hr);
         return false;
     }
     return true;
@@ -428,6 +449,85 @@ bool D3D12Renderer::createGridBuffers(std::string& errorOut) {
     m_gridVbView.SizeInBytes = static_cast<UINT>(byteSize);
     m_gridVbView.StrideInBytes = sizeof(LineVertex);
     return true;
+}
+
+bool D3D12Renderer::createCursorBuffer(std::string& errorOut) {
+    // Enough for primary ring (48 segs) + mirror ring (48 segs) + center crosshairs.
+    constexpr std::uint32_t kMaxCursorVertices = 512;
+    const std::uint64_t byteSize = static_cast<std::uint64_t>(kMaxCursorVertices) * sizeof(LineVertex);
+
+    const auto heapProps = uploadHeapProps();
+    const auto desc = bufferDesc(byteSize);
+    HRESULT hr = m_device->CreateCommittedResource(&heapProps,
+                                                   D3D12_HEAP_FLAG_NONE,
+                                                   &desc,
+                                                   D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                   nullptr,
+                                                   IID_PPV_ARGS(&m_cursorVertexBuffer));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to create brush cursor vertex buffer", hr);
+        return false;
+    }
+
+    D3D12_RANGE readRange{0, 0};
+    hr = m_cursorVertexBuffer->Map(0, &readRange, reinterpret_cast<void**>(&m_cursorVertexMapped));
+    if (FAILED(hr)) {
+        errorOut = formatHr("Failed to map brush cursor vertex buffer", hr);
+        return false;
+    }
+
+    m_cursorVbView.BufferLocation = m_cursorVertexBuffer->GetGPUVirtualAddress();
+    m_cursorVbView.SizeInBytes = static_cast<UINT>(byteSize);
+    m_cursorVbView.StrideInBytes = sizeof(LineVertex);
+    m_cursorVertexCount = 0;
+    return true;
+}
+
+void D3D12Renderer::updateCursorGeometry() {
+    m_cursorVertexCount = 0;
+    if (!m_cursorVertexMapped || !m_cursor.visible || m_cursor.radius <= 1e-4f) {
+        return;
+    }
+
+    constexpr int kSegments = 48;
+    constexpr float kTwoPi = 6.28318530718f;
+    std::uint32_t count = 0;
+
+    auto appendRing = [&](const Vec3& center, const Vec3& normal, float radius,
+                          float r, float g, float b, float a) {
+        Vec3 n = normalizedOrZero(normal);
+        if (length(n) < 1e-4f) {
+            n = Vec3{0.0f, 1.0f, 0.0f};
+        }
+        const Vec3 ref = (std::abs(n.y) < 0.9f) ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
+        const Vec3 t = normalizedOrZero(cross(ref, n));
+        const Vec3 bVec = normalizedOrZero(cross(n, t));
+        const Vec3 lifted = center + n * std::max(0.002f, radius * 0.015f);
+
+        for (int i = 0; i < kSegments; ++i) {
+            const float a0 = kTwoPi * static_cast<float>(i) / static_cast<float>(kSegments);
+            const float a1 = kTwoPi * static_cast<float>(i + 1) / static_cast<float>(kSegments);
+            const Vec3 p0 = lifted + (t * std::cos(a0) + bVec * std::sin(a0)) * radius;
+            const Vec3 p1 = lifted + (t * std::cos(a1) + bVec * std::sin(a1)) * radius;
+            m_cursorVertexMapped[count++] = LineVertex{p0.x, p0.y, p0.z, r, g, b, a};
+            m_cursorVertexMapped[count++] = LineVertex{p1.x, p1.y, p1.z, r, g, b, a};
+        }
+
+        // Small center tick along surface normal for clear orientation feedback.
+        const Vec3 tip = lifted + n * std::max(0.01f, radius * 0.18f);
+        m_cursorVertexMapped[count++] = LineVertex{lifted.x, lifted.y, lifted.z, r, g, b, a};
+        m_cursorVertexMapped[count++] = LineVertex{tip.x, tip.y, tip.z, r, g, b, a};
+    };
+
+    // Primary brush ring (crisp cobalt-cyan studio accent).
+    appendRing(m_cursor.position, m_cursor.normal, m_cursor.radius, 0.34f, 0.68f, 1.0f, 1.0f);
+
+    // Mirror-X symmetry ring (subtle warm amber).
+    if (m_cursor.mirrorVisible) {
+        appendRing(m_cursor.mirrorPosition, m_cursor.mirrorNormal, m_cursor.radius, 0.96f, 0.64f, 0.28f, 0.9f);
+    }
+
+    m_cursorVertexCount = count;
 }
 
 void D3D12Renderer::resize(std::uint32_t width, std::uint32_t height) {
@@ -614,12 +714,21 @@ void D3D12Renderer::setSceneLook(const MaterialSettings& material, const Lightin
     m_lighting = lighting;
 }
 
+void D3D12Renderer::setBrushCursor(const BrushCursorOverlay& cursor) {
+    m_cursor = cursor;
+}
+
+void D3D12Renderer::setWireframeOverlay(bool enabled) {
+    m_wireframeOverlay = enabled;
+}
+
 void D3D12Renderer::recordSceneDraws(const Camera& camera,
                                      std::uint32_t width,
                                      std::uint32_t height,
                                      D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle,
                                      D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle,
-                                     std::uint32_t frameSlotBase) {
+                                     std::uint32_t frameSlotBase,
+                                     bool drawOverlays) {
     const Mat4 viewProj = camera.viewProjectionMatrix();
     const Vec3 eye = camera.position();
     const Vec3 keyDir = m_lighting.keyLightDirection();
@@ -695,6 +804,27 @@ void D3D12Renderer::recordSceneDraws(const Camera& camera,
         m_commandList->IASetVertexBuffers(0, 1, &gpu.vbView);
         m_commandList->IASetIndexBuffer(&gpu.ibView);
         m_commandList->DrawIndexedInstanced(gpu.indexCount, 1, 0, 0, 0);
+
+        if (m_wireframeOverlay && m_wireframePso && slot < kMaxDrawSlotsPerFrame) {
+            const auto wireCb = writeSlot(slot++, gpu.modelMatrix, {0.06f, 0.08f, 0.11f, 1.0f});
+            m_commandList->SetPipelineState(m_wireframePso.Get());
+            m_commandList->SetGraphicsRootConstantBufferView(0, wireCb);
+            m_commandList->DrawIndexedInstanced(gpu.indexCount, 1, 0, 0, 0);
+            m_commandList->SetPipelineState(m_meshPso.Get());
+        }
+    }
+
+    if (drawOverlays && m_cursor.visible && m_overlayLinePso && m_cursorVertexBuffer &&
+        slot < kMaxDrawSlotsPerFrame) {
+        updateCursorGeometry();
+        if (m_cursorVertexCount > 0) {
+            const auto cbAddr = writeSlot(slot++, Mat4::identity(), {1.0f, 1.0f, 1.0f, 1.0f});
+            m_commandList->SetGraphicsRootConstantBufferView(0, cbAddr);
+            m_commandList->SetPipelineState(m_overlayLinePso.Get());
+            m_commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
+            m_commandList->IASetVertexBuffers(0, 1, &m_cursorVbView);
+            m_commandList->DrawInstanced(m_cursorVertexCount, 1, 0, 0);
+        }
     }
 }
 
@@ -872,7 +1002,8 @@ bool D3D12Renderer::renderToRgba8(const Camera& camera,
                      height,
                      tmpRtvHeap->GetCPUDescriptorHandleForHeapStart(),
                      tmpDsvHeap->GetCPUDescriptorHandleForHeapStart(),
-                     m_frameIndex);
+                     m_frameIndex,
+                     false);
 
     D3D12_RESOURCE_BARRIER toCopy{};
     toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -960,6 +1091,13 @@ void D3D12Renderer::shutdown() {
     m_gpuSubTools.clear();
     m_drawOrder.clear();
 
+    if (m_cursorVertexBuffer && m_cursorVertexMapped) {
+        m_cursorVertexBuffer->Unmap(0, nullptr);
+        m_cursorVertexMapped = nullptr;
+    }
+    m_cursorVertexBuffer.Reset();
+    m_cursorVertexCount = 0;
+
     m_gridVertexBuffer.Reset();
     m_gridVertexCount = 0;
 
@@ -969,7 +1107,9 @@ void D3D12Renderer::shutdown() {
     }
     m_constantBuffer.Reset();
 
+    m_overlayLinePso.Reset();
     m_linePso.Reset();
+    m_wireframePso.Reset();
     m_meshPso.Reset();
     m_rootSignature.Reset();
 

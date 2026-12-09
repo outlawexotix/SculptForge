@@ -34,6 +34,8 @@ public:
                     std::string& errorOut) override;
     void resize(std::uint32_t width, std::uint32_t height) override;
     void setSceneLook(const MaterialSettings& material, const LightingSettings& lighting) override;
+    void setBrushCursor(const BrushCursorOverlay& cursor) override;
+    void setWireframeOverlay(bool enabled) override;
     bool syncScene(std::span<const RenderSubTool> subTools) override;
     bool render(const Camera& camera) override;
     bool renderToRgba8(const Camera& camera,
@@ -93,6 +95,8 @@ private:
     bool createPipelines(std::string& errorOut);
     bool createConstantBuffers(std::string& errorOut);
     bool createGridBuffers(std::string& errorOut);
+    bool createCursorBuffer(std::string& errorOut);
+    void updateCursorGeometry();
     bool uploadGpuSubTool(GpuSubTool& dst, const Mesh& mesh);
     bool updateGpuSubToolVertices(GpuSubTool& dst, const Mesh& mesh);
     void releaseGpuSubTool(GpuSubTool& dst);
@@ -101,13 +105,16 @@ private:
                           std::uint32_t height,
                           D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle,
                           D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle,
-                          std::uint32_t frameSlotBase);
+                          std::uint32_t frameSlotBase,
+                          bool drawOverlays = true);
     void waitForGpu();
     void releaseRenderTargets();
 
     bool m_initialized = false;
     MaterialSettings m_material{};
     LightingSettings m_lighting{};
+    BrushCursorOverlay m_cursor{};
+    bool m_wireframeOverlay = false;
     std::uint32_t m_width = 1;
     std::uint32_t m_height = 1;
     std::uint32_t m_frameIndex = 0;
@@ -133,7 +140,9 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D12RootSignature> m_rootSignature;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_meshPso;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_wireframePso;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> m_linePso;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> m_overlayLinePso;
 
     Microsoft::WRL::ComPtr<ID3D12Resource> m_constantBuffer;
     std::uint8_t* m_constantBufferMapped = nullptr;
@@ -141,6 +150,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D12Resource> m_gridVertexBuffer;
     D3D12_VERTEX_BUFFER_VIEW m_gridVbView{};
     std::uint32_t m_gridVertexCount = 0;
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_cursorVertexBuffer;
+    LineVertex* m_cursorVertexMapped = nullptr;
+    D3D12_VERTEX_BUFFER_VIEW m_cursorVbView{};
+    std::uint32_t m_cursorVertexCount = 0;
 
     std::unordered_map<std::uint64_t, GpuSubTool> m_gpuSubTools;
     std::vector<std::uint64_t> m_drawOrder;

@@ -264,6 +264,16 @@ void MainWindow::setupMenusAndToolbar() {
         }
     });
 
+    QAction* polyFrameAction = viewMenu->addAction(tr("&PolyFrame (Wireframe)"));
+    polyFrameAction->setCheckable(true);
+    polyFrameAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F));
+    polyFrameAction->setShortcutContext(Qt::ApplicationShortcut);
+    connect(polyFrameAction, &QAction::toggled, this, [this](bool checked) {
+        if (m_viewportWindow) {
+            m_viewportWindow->setWireframeOverlay(checked);
+        }
+    });
+
     QMenu* toolsMenu = menuBar()->addMenu(tr("&Tools"));
     QAction* searchAction = toolsMenu->addAction(tr("Command &Search..."));
     searchAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_P));
@@ -297,6 +307,7 @@ void MainWindow::setupMenusAndToolbar() {
     toolbar->addAction(m_redoAction);
     toolbar->addSeparator();
     toolbar->addAction(m_frameAction);
+    toolbar->addAction(polyFrameAction);
 
     // Quick radius shortcuts: [ and ]
     auto* decRadius = new QShortcut(QKeySequence(Qt::Key_BracketLeft), this);
