@@ -1,5 +1,6 @@
 #include "core/Document.hpp"
 #include "core/Mesh.hpp"
+#include "core/UVStudio.hpp"
 #include "core/UvUnwrap.hpp"
 #include "io/ObjIO.hpp"
 
@@ -65,6 +66,26 @@ void testUvUnwrapBakeAndObjRoundTrip() {
 
 int main() {
     testUvUnwrapBakeAndObjRoundTrip();
+
+    // Two perpendicular faces sharing edge 0-1, with different starting corners.
+    for (bool sharedStart : {true, false}) {
+        Mesh mesh;
+        mesh.vertices = {{0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}};
+        mesh.indices = {0,1,2, 0,3,1};
+        if (!sharedStart) mesh.indices = {2,0,1, 3,1,0};
+        mesh.masks = {0.25f, 0.5f, 0.75f, 1.0f};
+        EXPECT(cutUvSeamsByAngle(mesh, 100.f) == 0);
+        EXPECT(cutUvSeamsByAngle(mesh, 60.f) == 1);
+        EXPECT(mesh.vertexCount() == 6);
+        EXPECT(mesh.masks[mesh.indices[sharedStart ? 3 : 5]] == 0.25f);
+        EXPECT(cutUvSeamsByAngle(mesh, 60.f) == 0);
+    }
+    Mesh incomplete;
+    incomplete.vertices = {{0,0,0}, {1,0,0}, {0,1,0}};
+    incomplete.indices = {0,1,2, 0,3,1};
+    EXPECT(cutUvSeamsByAngle(incomplete, 60.f) == 0);
+    EXPECT(incomplete.normals.empty());
+
     if (g_failures > 0) {
         std::cerr << g_failures << " uv/bake test failure(s)\n";
         return 1;

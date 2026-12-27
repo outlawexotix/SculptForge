@@ -1,5 +1,7 @@
 #include "core/Version.hpp"
 
+#include "app/UpdateManager.hpp"
+#include <QCoreApplication>
 #include <cstdlib>
 #include <iostream>
 
@@ -14,7 +16,8 @@ void require(bool cond, const char* msg) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
     using namespace sculptforge;
 
     const auto v010 = parseSemanticVersion("0.1.0");
@@ -38,6 +41,26 @@ int main() {
     require(isNewerVersion("0.9.9", "1.0.0"), "1.0.0 > 0.9.9");
     require(!isNewerVersion("0.1.0", "0.1.0"), "same version is not newer");
     require(!isNewerVersion("0.2.0", "0.1.9"), "older version is not newer");
+
+    UpdateManager manager;
+    UpdateInfo info;
+    QString error;
+    const QByteArray manifest = R"({"version":"0.1.1","installerUrl":"setup.exe"})";
+    const QUrl feed("https://example.org/releases/update-manifest.json");
+    require(manager.parseManifestBytes(manifest, "0.1.0", feed, info, error) &&
+            info.updateAvailable && info.installerUrl == "https://example.org/releases/setup.exe",
+            "relative installer resolves on the release host");
+    require(manager.parseManifestBytes(manifest, "0.1.1", QUrl("file:///C:/updates/feed.json"), info, error) &&
+            !info.updateAvailable && info.installerUrl == "file:///C:/updates/setup.exe",
+            "local feed resolves next to manifest");
+    require(UpdateManager::defaultManifestUrl().startsWith("https://github.com/outlawexotix/SculptForge/"),
+            "use the SculptForge release repository");
+
+    manager.checkForUpdates("https://example.invalid/manifest.json", "0.1.1");
+    require(manager.isBusy(), "request started");
+    manager.cancelActiveOperation();
+    require(!manager.isBusy(), "cancel clears the pending request");
+    manager.cancelActiveOperation();
 
     std::cout << "update_tests passed\n";
     return 0;

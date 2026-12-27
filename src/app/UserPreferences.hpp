@@ -39,6 +39,9 @@ struct UserPreferences {
         p.eraserMode = static_cast<EraserMode>(s.value(QStringLiteral("stylus/eraserMode"), 0).toInt());
         p.mirrorX = s.value(QStringLiteral("brush/mirrorX"), true).toBool();
         p.updateFeedUrl = s.value(QStringLiteral("updates/feedUrl"), QString()).toString();
+        // 0.1.0 saved its default feed when the user opened Check for Updates.
+        if (p.updateFeedUrl == QStringLiteral("https://github.com/sculptforge/sculptforge/releases/latest/download/update-manifest.json"))
+            p.updateFeedUrl.clear();
         p.autoCheckUpdates = s.value(QStringLiteral("updates/autoCheck"), false).toBool();
         return p;
     }

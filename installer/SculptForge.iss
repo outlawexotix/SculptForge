@@ -2,7 +2,7 @@
 ; Built via CMake target: cmake --build --preset release --target installer_windows
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error Build with the installer_windows CMake target to supply AppVersion
 #endif
 #ifndef StageDir
   #define StageDir "..\out\package\SculptForge"
@@ -18,6 +18,7 @@
 AppId={{8E9A74F6-5B4B-4F3D-9D90-6C21A5E6D82B}
 AppName=SculptForge
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
 AppVerName=SculptForge {#AppVersion}
 AppPublisher=SculptForge Studio
 AppPublisherURL=https://github.com/outlawexotix/SculptForge
@@ -39,7 +40,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; Per-user default allows seamless UAC-free live updates; user can opt into all-users in interactive mode.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-CloseApplications=force
+CloseApplications=yes
 CloseApplicationsFilter=SculptForge.exe
 RestartApplications=yes
 ChangesAssociations=yes

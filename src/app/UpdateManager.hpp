@@ -33,6 +33,12 @@ public:
 
     static QString defaultManifestUrl();
 
+    bool parseManifestBytes(const QByteArray& bytes,
+                            const QString& currentVersion,
+                            const QUrl& baseUrl,
+                            UpdateInfo& outInfo,
+                            QString& errorOut) const;
+
     void checkForUpdates(const QString& manifestUrlOrPath, const QString& currentVersion);
     void downloadUpdate(const UpdateInfo& info);
     void cancelActiveOperation();
@@ -52,11 +58,6 @@ signals:
     void downloadFailed(const QString& errorMessage);
 
 private:
-    bool parseManifestBytes(const QByteArray& bytes,
-                            const QString& currentVersion,
-                            const QUrl& baseUrl,
-                            UpdateInfo& outInfo,
-                            QString& errorOut) const;
     static QString computeFileSha256(const QString& filePath, QString& errorOut);
     static QUrl normalizeUrlOrPath(const QString& input);
 
