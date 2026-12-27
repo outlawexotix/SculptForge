@@ -48,7 +48,7 @@ file(WRITE "${_manifest_path}"
 "  \"installerUrl\": \"${_installer_name}\",\n"
 "  \"sha256\": \"${_installer_sha256}\",\n"
 "  \"publishedAt\": \"${_published_date}\",\n"
-"  \"releaseNotes\": \"SculptForge ${APP_VERSION} Windows x64 release with DirectX 12 sculpting, dynamic radial brush menu, stylus tools, and live updater.\",\n"
+"  \"releaseNotes\": \"SculptForge ${APP_VERSION} fixes UV seam splitting and Windows update downloads.\",\n"
 "  \"installerArgs\": [\"/SP-\", \"/SILENT\", \"/CLOSEAPPLICATIONS\", \"/RESTARTAPPLICATIONS\"]\n"
 "}\n"
 )

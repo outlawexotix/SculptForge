@@ -357,18 +357,23 @@ bool packUvIslandsByUdim(Mesh& mesh, const UvPackOptions& options) {
 }
 
 std::size_t cutUvSeamsByAngle(Mesh& mesh, float angleDegrees) {
-    if (mesh.empty() || !std::isfinite(angleDegrees)) return 0;
+    if (mesh.empty() || !std::isfinite(angleDegrees) || mesh.indices.size() % 3 != 0 ||
+        std::any_of(mesh.indices.begin(), mesh.indices.end(),
+                    [&](auto index) { return index >= mesh.vertexCount(); })) return 0;
     rebuildDerivedData(mesh);
     const float threshold = std::cos(std::clamp(angleDegrees, 1.0f, 179.0f) *
                                      3.14159265359f / 180.0f);
-    struct AdjacentFace { std::uint32_t triangle; std::uint32_t a; std::uint32_t b; };
-    std::unordered_map<std::uint64_t, std::vector<AdjacentFace>> edges;
+    std::vector<Vec3> faceNormals(mesh.triangleCount());
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> edges;
     for (std::uint32_t t = 0; t < mesh.triangleCount(); ++t) {
         const auto offset = static_cast<std::size_t>(t) * 3u;
+        const auto& origin = mesh.vertices[mesh.indices[offset]];
+        faceNormals[t] = normalizedOrZero(cross(mesh.vertices[mesh.indices[offset + 1]] - origin,
+                                                mesh.vertices[mesh.indices[offset + 2]] - origin));
         for (std::size_t e = 0; e < 3; ++e) {
             const auto a = mesh.indices[offset + e];
             const auto b = mesh.indices[offset + (e + 1u) % 3u];
-            edges[edgeKey(a, b)].push_back({t, a, b});
+            edges[edgeKey(a, b)].push_back(t);
         }
     }
     std::vector<std::vector<std::uint32_t>> neighbors(mesh.triangleCount());
@@ -378,13 +383,12 @@ std::size_t cutUvSeamsByAngle(Mesh& mesh, float angleDegrees) {
         if (refs.size() != 2) continue;
         const auto& a = refs[0];
         const auto& b = refs[1];
-        const auto normalA = normalizedOrZero(mesh.normals[mesh.indices[static_cast<std::size_t>(a.triangle) * 3u]]);
-        const auto normalB = normalizedOrZero(mesh.normals[mesh.indices[static_cast<std::size_t>(b.triangle) * 3u]]);
-        if (dot(normalA, normalB) < threshold) {
+        if (lengthSq(faceNormals[a]) > 0 && lengthSq(faceNormals[b]) > 0 &&
+            dot(faceNormals[a], faceNormals[b]) < threshold) {
             ++cuts;
         } else {
-            neighbors[a.triangle].push_back(b.triangle);
-            neighbors[b.triangle].push_back(a.triangle);
+            neighbors[a].push_back(b);
+            neighbors[b].push_back(a);
         }
     }
     if (cuts == 0) return 0;
@@ -416,13 +420,16 @@ std::size_t cutUvSeamsByAngle(Mesh& mesh, float angleDegrees) {
     const bool hasUvs = mesh.uvs.size() == originalVertexCount;
     std::unordered_map<std::uint64_t, std::uint32_t> remapped;
     remapped.reserve(originalIndices.size());
+    std::vector<bool> claimed(originalVertexCount, false);
     for (std::uint32_t t = 0; t < mesh.triangleCount(); ++t) {
         for (std::size_t corner = 0; corner < 3; ++corner) {
             const auto offset = static_cast<std::size_t>(t) * 3u + corner;
             const auto oldIndex = originalIndices[offset];
             const auto key = (static_cast<std::uint64_t>(component[t]) << 32u) | oldIndex;
             auto [it, inserted] = remapped.try_emplace(key, oldIndex);
-            if (inserted && key >> 32u != 0u) {
+            if (inserted && !claimed[oldIndex]) {
+                claimed[oldIndex] = true;
+            } else if (inserted) {
                 it->second = static_cast<std::uint32_t>(mesh.vertices.size());
                 mesh.vertices.push_back(mesh.vertices[oldIndex]);
                 mesh.normals.push_back(mesh.normals[oldIndex]);

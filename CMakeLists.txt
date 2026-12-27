@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 project(SculptForge
-    VERSION 0.1.0
+    VERSION 0.1.1
     DESCRIPTION "Standalone Windows desktop 3D sculpting application"
     LANGUAGES CXX
 )
@@ -247,6 +247,14 @@ endif()
 find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets Network)
 qt_standard_project_setup()
 
+if(BUILD_TESTING)
+    target_sources(update_tests PRIVATE src/app/UpdateManager.cpp src/app/UpdateManager.hpp)
+    set_target_properties(update_tests PROPERTIES AUTOMOC ON)
+    target_link_libraries(update_tests PRIVATE Qt6::Network)
+    set_tests_properties(update_tests PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()
+
 # Build-time HLSL shader compilation (prefer DXC SM 6.0, fallback to FXC SM 5.1)
 set(SCULPTFORGE_SHADER_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/viewport/shaders/mesh.hlsl")
 set(SCULPTFORGE_SHADER_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders")
@@ -343,6 +351,9 @@ qt_add_executable(SculptForge
     src/viewport/StrokeInput.cpp
     ${SCULPTFORGE_SHADER_HEADERS}
 )
+
+set_source_files_properties(src/main.cpp PROPERTIES
+    COMPILE_DEFINITIONS "SCULPTFORGE_VERSION=\"${PROJECT_VERSION}\"")
 
 qt_add_resources(SculptForge "sculptforge_app_icon"
     PREFIX "/icons"

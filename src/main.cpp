@@ -7,7 +7,7 @@
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("SculptForge"));
-    QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QApplication::setApplicationVersion(QStringLiteral(SCULPTFORGE_VERSION));
     QApplication::setOrganizationName(QStringLiteral("SculptForge"));
 
     const QIcon appIcon(QStringLiteral(":/icons/resources/sculptforge_icon.png"));

@@ -23,7 +23,7 @@ UpdateManager::~UpdateManager() {
 
 QString UpdateManager::defaultManifestUrl() {
     return QStringLiteral(
-        "https://github.com/sculptforge/sculptforge/releases/latest/download/update-manifest.json");
+        "https://github.com/outlawexotix/SculptForge/releases/latest/download/update-manifest.json");
 }
 
 QUrl UpdateManager::normalizeUrlOrPath(const QString& input) {
@@ -41,9 +41,12 @@ QUrl UpdateManager::normalizeUrlOrPath(const QString& input) {
 
 void UpdateManager::cancelActiveOperation() {
     if (m_activeReply) {
-        m_activeReply->abort();
-        m_activeReply->deleteLater();
+        // abort() can emit finished synchronously and clear m_activeReply.
+        auto* reply = m_activeReply.data();
         m_activeReply = nullptr;
+        disconnect(reply, nullptr, this, nullptr);
+        reply->abort();
+        reply->deleteLater();
     }
     if (m_downloadFile) {
         m_downloadFile->close();
@@ -72,17 +75,11 @@ bool UpdateManager::parseManifestBytes(const QByteArray& bytes,
         return false;
     }
 
-    // Resolve relative installer URLs against the manifest URL/folder.
-    const QUrl rawUrl = normalizeUrlOrPath(installerUrl);
-    if (rawUrl.isRelative() && baseUrl.isValid()) {
+    // Resolve before normalizing paths, otherwise a filename becomes a local absolute path.
+    if (baseUrl.isLocalFile() && QDir::isAbsolutePath(installerUrl)) {
+        installerUrl = QUrl::fromLocalFile(installerUrl).toString();
+    } else {
         installerUrl = baseUrl.resolved(QUrl(installerUrl)).toString();
-    } else if (!installerUrl.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
-               !installerUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive) &&
-               !installerUrl.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive) &&
-               baseUrl.isLocalFile()) {
-        const QFileInfo baseFi(baseUrl.toLocalFile());
-        const QFileInfo resolvedFi(baseFi.dir(), installerUrl);
-        installerUrl = QUrl::fromLocalFile(resolvedFi.absoluteFilePath()).toString();
     }
 
     outInfo = UpdateInfo{};
